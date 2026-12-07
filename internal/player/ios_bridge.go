@@ -295,8 +295,8 @@ func (a *iosAudioInstance) Playing() bool {
 	if st.Ended || st.Error != "" {
 		return false
 	}
-	// AVPlayer 刚开始加载尚未进入 playing 状态时保留期望播放态，避免播放键闪烁。
-	if !a.seenPlaying.Load() && a.desiredPlay.Load() {
+	// AVPlayer 初次加载或移动网络中途缓冲时保留期望播放态，避免播放键闪烁与进度时钟停转。
+	if (st.Buffering || !a.seenPlaying.Load()) && a.desiredPlay.Load() {
 		return true
 	}
 	return false

@@ -44,30 +44,42 @@ func (a *App) View() {
 		return a.darkMode
 	})
 
-	// 视频画轨主线程同步（仅在播放/视频状态变化时运行；视频缓冲期间 100ms 轮询直至首帧就绪）
-	var cancelVidPoll func()
+	// 播放进度时钟与视频画轨主线程同步（仅在播放/加载/缓冲期间按需驱动 playRev：
+	// 常规播放 250ms 刷新进度条/时间/歌词与音画防漂移，原视频首帧同步或缓冲期间 100ms 轮询；无头测试不空转时钟）
+	var cancelPlayPoll func()
 	ui.Effect(func() {
 		_ = a.playRev.Get()
 		vp := a.player.SyncVideoOnMainThread()
 		snap := a.player.Snapshot()
-		if cancelVidPoll != nil {
-			cancelVidPoll()
-			cancelVidPoll = nil
+		if cancelPlayPoll != nil {
+			cancelPlayPoll()
+			cancelPlayPoll = nil
 		}
-		if snap.VideoMode != player.VideoOff && (snap.Buffering || !snap.VideoReady || vp == nil) {
-			cancelVidPoll = c.After(100*time.Millisecond, func() {
+		if a.isHeadless {
+			return
+		}
+		if snap.Playing || snap.Loading || snap.Buffering || (snap.VideoMode != player.VideoOff && (!snap.VideoReady || vp == nil)) {
+			interval := 250 * time.Millisecond
+			if snap.VideoMode != player.VideoOff && (snap.Buffering || !snap.VideoReady || vp == nil) {
+				interval = 100 * time.Millisecond
+			}
+			cancelPlayPoll = c.After(interval, func() {
 				a.playRev.Update(incU64)
 			})
 		}
 	})
 	ui.OnCleanup(func() {
-		if cancelVidPoll != nil {
-			cancelVidPoll()
+		if cancelPlayPoll != nil {
+			cancelPlayPoll()
 		}
 	})
 
-	// 同步主题、移动端系统栏颜色及评论可见标记
-	rootBgMemo := ui.NewMemo(func() style.Color {
+	// 同步主题、移动端系统栏颜色及评论可见标记（仅在主题或背景色真正变化时调用 SetTheme）
+	type themeState struct {
+		dark   bool
+		rootBg style.Color
+	}
+	themeMemo := ui.NewMemo(func() themeState {
 		mobile := mobileMemo.Get()
 		dark := darkMemo.Get()
 		_ = a.uiRev.Get()
@@ -75,7 +87,6 @@ func (a *App) View() {
 		_ = a.playRev.Get()
 
 		pal := paletteFor(dark)
-		uiTheme := buildUITheme(dark)
 		snap := a.player.Snapshot()
 
 		a.dataMu.Lock()
@@ -88,25 +99,28 @@ func (a *App) View() {
 			switch {
 			case a.hasMobileSheetOpen():
 				// Vaul 抽屉展开时底页微缩显露深黑景深底色，状态栏与底层同步切为纯黑以彻底消除浅色顶栏割裂
-				uiTheme.Background = style.Hex("#050508")
+				rootBg = style.Hex("#050508")
 			case a.nowPlayingOpen:
 				if snap.VideoMode == player.VideoFullScreen {
-					uiTheme.Background = style.Hex("#050608")
+					rootBg = style.Hex("#050608")
 				} else {
-					uiTheme.Background = a.mobileNowPlayingTopBg(snap)
+					rootBg = a.mobileNowPlayingTopBg(snap)
 				}
 			default:
-				uiTheme.Background = mobilePaletteFor(dark).Canvas
+				rootBg = mobilePaletteFor(dark).Canvas
 			}
-			rootBg = uiTheme.Background
 		}
+		return themeState{dark: dark, rootBg: rootBg}
+	})
+	ui.Watch(themeMemo.Get, func(ts, _ themeState) {
+		uiTheme := buildUITheme(ts.dark)
+		uiTheme.Background = ts.rootBg
 		c.SetTheme(uiTheme)
-		return rootBg
 	})
 
 	ui.Box().Style(
 		style.Width(style.Fill), style.Height(style.Fill),
-		style.Background(rootBgMemo.Get),
+		style.Background(func() style.Color { return themeMemo.Get().rootBg }),
 	).Children(func() {
 		// 主壳层：按 (mobile, dark, nowPlayingOpen) 切换，10Hz 播放进度绝不重建主壳
 		type shellKey struct {
@@ -1033,8 +1047,22 @@ func (a *App) renderAudioQualityButton(pal Palette, snap player.Snapshot, darkTo
 			style.Gap(6),
 		)
 
-		ui.Dynamic(func() {
+		type qualPopKey struct {
+			activeID int
+			prefID   int
+			optCount int
+			offline  bool
+		}
+		ui.DynamicOn(func() qualPopKey {
 			_ = a.playRev.Get()
+			cur := a.player.Snapshot()
+			return qualPopKey{
+				activeID: cur.AudioQualityID,
+				prefID:   cur.PreferredAudioID,
+				optCount: len(cur.AvailableQualities),
+				offline:  cur.OfflinePlaying,
+			}
+		}, func(_ qualPopKey) {
 			cur := a.player.Snapshot()
 
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Padding(2, 6, 4, 6)).Children(func() {

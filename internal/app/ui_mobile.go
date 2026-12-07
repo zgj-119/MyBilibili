@@ -2856,13 +2856,12 @@ func (a *App) renderMobileNowPlayingDeck(pal Palette) {
 					})
 				})
 
-				// 中央视觉舞台：封面 / 16:9 原视频 OR 全屏滚动歌词（不随 10Hz 播放重建）
+				// 中央视觉舞台：封面 / 16:9 原视频 OR 全屏滚动歌词（不随播放时钟或视频实例就绪整块重建）
 				type stageKey struct {
 					lyricsMode bool
 					mvOn       bool
 					trackKey   string
 					coverURL   string
-					vp         player.VideoInstance
 				}
 				ui.DynamicOn(func() stageKey {
 					_ = a.uiRev.Get()
@@ -2874,16 +2873,11 @@ func (a *App) renderMobileNowPlayingDeck(pal Palette) {
 						cu = snap.Track.CoverURL
 					}
 					mvOn := snap.VideoMode != player.VideoOff
-					var vp player.VideoInstance
-					if mvOn {
-						vp = a.player.VideoInstance()
-					}
 					return stageKey{
 						lyricsMode: a.mobileNPLyrics && !mvOn,
 						mvOn:       mvOn,
 						trackKey:   tk,
 						coverURL:   cu,
-						vp:         vp,
 					}
 				}, func(sk stageKey) {
 					if sk.lyricsMode {
@@ -2940,25 +2934,46 @@ func (a *App) renderMobileNowPlayingDeck(pal Palette) {
 									return style.Of(style.Width(vidW), style.Height(vidW*9/16))
 								}),
 							).Children(func() {
-								if sk.vp != nil {
-									sk.vp.Render().Key("mob-cover-video")
-								}
-								ui.Dynamic(func() {
+								// 原生视频层单独按 VideoInstance 挂载，绝不触发上方遮罩重建
+								ui.DynamicOn(func() player.VideoInstance {
+									_ = a.playRev.Get()
+									return a.player.VideoInstance()
+								}, func(vp player.VideoInstance) {
+									if vp != nil {
+										vp.Render().Key("mob-cover-video")
+									}
+								})
+								// 仅在状态三态（0=正常播放 / 1=首帧同步不透明封面 / 2=缓冲遮罩）变化时切换，彻底杜绝 100ms 轮询导致的封面与视频闪烁
+								ui.DynamicOn(func() int {
 									_ = a.playRev.Get()
 									snap := a.player.Snapshot()
-									if sk.vp == nil || !snap.VideoReady {
-										a.renderLiveCover(sk.coverURL, 56, npMobPal.Accent)
-										ui.Column().Style(
+									if a.player.VideoInstance() == nil || !snap.VideoReady {
+										return 1
+									}
+									if snap.Buffering {
+										return 2
+									}
+									return 0
+								}, func(ov int) {
+									switch ov {
+									case 1:
+										ui.Box().Style(
 											style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-											style.Background(style.RGBA(0, 0, 0, 0.48)), style.Align(style.Center), style.Justify(style.Center),
-										).Children(func() {
-											ui.Text("正在同步原视频画面…").Style(style.FontSize(13), style.TextColor(textMain))
+											style.Background(style.Hex("#050608")),
+										).PassThrough(true).Children(func() {
+											a.renderOpaqueCover(sk.coverURL, 56, npMobPal.Accent)
+											ui.Column().Style(
+												style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+												style.Background(style.RGBA(0, 0, 0, 0.48)), style.Align(style.Center), style.Justify(style.Center),
+											).Children(func() {
+												ui.Text("正在同步原视频画面…").Style(style.FontSize(13), style.TextColor(textMain))
+											})
 										})
-									} else if snap.Buffering {
+									case 2:
 										ui.Column().Style(
 											style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 											style.Background(style.RGBA(0, 0, 0, 0.45)), style.Align(style.Center), style.Justify(style.Center),
-										).Children(func() {
+										).PassThrough(true).Children(func() {
 											ui.Text("正在缓冲原视频…").Style(style.FontSize(13), style.TextColor(textMain))
 										})
 									}
@@ -3595,8 +3610,26 @@ func (a *App) renderMobileQueueSheet(mp mobilePalette) {
 			a.bumpUI()
 		},
 		func() {
-			ui.Dynamic(func() {
+			type mobQueueKey struct {
+				n     int
+				index int
+				cur   string
+				head  string
+				tail  string
+			}
+			ui.DynamicOn(func() mobQueueKey {
 				_ = a.playRev.Get()
+				snap := a.player.Snapshot()
+				k := mobQueueKey{n: len(snap.Queue), index: snap.QueueIndex}
+				if snap.Track != nil {
+					k.cur = snap.Track.Key()
+				}
+				if len(snap.Queue) > 0 {
+					k.head = snap.Queue[0].Key()
+					k.tail = snap.Queue[len(snap.Queue)-1].Key()
+				}
+				return k
+			}, func(_ mobQueueKey) {
 				snap := a.player.Snapshot()
 				if len(snap.Queue) == 0 {
 					mobEmptyState(iconQueue, "队列还是空的", "点选任意歌曲即可开始播放", "", "", nil, mp)

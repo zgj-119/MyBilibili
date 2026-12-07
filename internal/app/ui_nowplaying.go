@@ -106,10 +106,32 @@ func (a *App) renderNowPlayingDeck(pal Palette) {
 				}),
 				s.Justify(s.SpaceBetween), s.Align(s.Center),
 			).DragWindow().Children(func() {
-				ui.Dynamic(func() {
+				type npHeadKey struct {
+					trackKey  string
+					quality   string
+					videoMode player.VideoMode
+					dlPct     int
+					dlBusy    bool
+					pinned    bool
+					deskOn    bool
+				}
+				ui.DynamicOn(func() npHeadKey {
 					_ = a.playRev.Get()
 					_ = a.uiRev.Get()
 					_ = a.dataRev.Get()
+					snap := a.player.Snapshot()
+					k := npHeadKey{
+						quality:   snap.AudioQuality,
+						videoMode: snap.VideoMode,
+						deskOn:    a.deskCfg.Enabled,
+					}
+					if snap.Track != nil {
+						k.trackKey = snap.Track.Key()
+						k.dlPct, k.dlBusy = a.downloadPct(k.trackKey)
+						k.pinned = a.cacheMgr != nil && a.cacheMgr.IsPinned(k.trackKey)
+					}
+					return k
+				}, func(_ npHeadKey) {
 					snap := a.player.Snapshot()
 
 					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -182,7 +204,6 @@ func (a *App) renderNowPlayingDeck(pal Palette) {
 						trackKey string
 						coverURL string
 						inCover  bool
-						vp       player.VideoInstance
 					}
 					ui.DynamicOn(func() coverSlotKey {
 						_ = a.playRev.Get()
@@ -192,12 +213,10 @@ func (a *App) renderNowPlayingDeck(pal Palette) {
 							tk = snap.Track.Key()
 							cu = snap.Track.CoverURL
 						}
-						vp := a.player.VideoInstance()
 						return coverSlotKey{
 							trackKey: tk,
 							coverURL: cu,
-							inCover:  snap.VideoMode == player.VideoCover && vp != nil,
-							vp:       vp,
+							inCover:  snap.VideoMode == player.VideoCover,
 						}
 					}, func(k coverSlotKey) {
 						covKey := "desk-np-cover-empty"
@@ -209,24 +228,45 @@ func (a *App) renderNowPlayingDeck(pal Palette) {
 							s.Background(s.Hex("#14151a")),
 							s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 44, Spread: 0, Color: s.RGBA(0, 0, 0, 0.50)}),
 						).Children(func() {
-							if k.inCover && k.vp != nil {
-								k.vp.Render().Key("cover-video")
-								ui.Dynamic(func() {
+							if k.inCover {
+								ui.DynamicOn(func() player.VideoInstance {
+									_ = a.playRev.Get()
+									return a.player.VideoInstance()
+								}, func(vp player.VideoInstance) {
+									if vp != nil {
+										vp.Render().Key("cover-video")
+									}
+								})
+								ui.DynamicOn(func() int {
 									_ = a.playRev.Get()
 									snap := a.player.Snapshot()
-									if !snap.VideoReady {
-										a.renderLiveCover(k.coverURL, 56, npPal.Accent)
-										ui.Column().Style(
+									if a.player.VideoInstance() == nil || !snap.VideoReady {
+										return 1
+									}
+									if snap.Loading || snap.Buffering {
+										return 2
+									}
+									return 0
+								}, func(ov int) {
+									switch ov {
+									case 1:
+										ui.Box().Style(
 											s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-											s.Background(s.RGBA(0, 0, 0, 0.45)), s.Align(s.Center), s.Justify(s.Center),
-										).Children(func() {
-											ui.Text("正在同步原视频画面…").Style(s.FontSize(13), s.TextColor(textMain))
+											s.Background(s.Hex("#14151a")),
+										).PassThrough(true).Children(func() {
+											a.renderOpaqueCover(k.coverURL, 56, npPal.Accent)
+											ui.Column().Style(
+												s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+												s.Background(s.RGBA(0, 0, 0, 0.45)), s.Align(s.Center), s.Justify(s.Center),
+											).Children(func() {
+												ui.Text("正在同步原视频画面…").Style(s.FontSize(13), s.TextColor(textMain))
+											})
 										})
-									} else if snap.Loading || snap.Buffering {
+									case 2:
 										ui.Column().Style(
 											s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 											s.Background(s.RGBA(0, 0, 0, 0.45)), s.Align(s.Center), s.Justify(s.Center),
-										).Children(func() {
+										).PassThrough(true).Children(func() {
 											ui.Text("正在缓冲原视频…").Style(s.FontSize(13), s.TextColor(textMain))
 										})
 									}
@@ -246,9 +286,25 @@ func (a *App) renderNowPlayingDeck(pal Palette) {
 					})
 
 					// 曲目标题 + 喜欢按钮（仅曲目/状态/曲库变动时更新）
-					ui.Dynamic(func() {
+					type npTitleKey struct {
+						trackKey string
+						status   string
+						liked    bool
+					}
+					ui.DynamicOn(func() npTitleKey {
 						_ = a.playRev.Get()
 						_ = a.dataRev.Get()
+						snap := a.player.Snapshot()
+						if snap.Track == nil {
+							return npTitleKey{}
+						}
+						tk := snap.Track.Key()
+						return npTitleKey{
+							trackKey: tk,
+							status:   snap.StatusText,
+							liked:    a.store.IsFavorite(tk),
+						}
+					}, func(_ npTitleKey) {
 						snap := a.player.Snapshot()
 						if snap.Track == nil {
 							return

@@ -216,6 +216,10 @@ func renderScrubber(st *scrubState, rev *ui.Signal[uint64], posFn, durFn func() 
 	}).Style(
 		style.Height(height), style.Cursor(style.CursorPointer),
 	).FocusRing(false).Label("播放进度")
+	ui.OnCleanup(func() {
+		st.held = false
+		st.active = false
+	})
 	ui.Effect(func() {
 		_ = rev.Get()
 		sl.Repaint()

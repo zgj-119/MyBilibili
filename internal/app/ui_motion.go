@@ -284,8 +284,17 @@ func clamp01(v float64) float64 {
 
 // renderLiveCover 订阅 coverRev 仅在对应封面位图就绪时淡入，不触发外层列表/页面重建。
 func (a *App) renderLiveCover(coverURL string, iconSize float32, fallbackColor style.Color) {
+	a.renderCover(coverURL, iconSize, fallbackColor, true)
+}
+
+// renderOpaqueCover 以不透明方式即时显示封面占位（不做透明淡入），用于原视频首帧同步遮罩，彻底避免透出底层视频导致闪屏。
+func (a *App) renderOpaqueCover(coverURL string, iconSize float32, fallbackColor style.Color) {
+	a.renderCover(coverURL, iconSize, fallbackColor, false)
+}
+
+func (a *App) renderCover(coverURL string, iconSize float32, fallbackColor style.Color, fade bool) {
 	if coverURL == "" {
-		renderFadeCover(nil, iconSize, fallbackColor)
+		renderCoverBitmap(nil, iconSize, fallbackColor, fade)
 		return
 	}
 	ui.DynamicOn(func() *ui.Bitmap {
@@ -293,12 +302,11 @@ func (a *App) renderLiveCover(coverURL string, iconSize float32, fallbackColor s
 		bmp, _ := a.getCover(coverURL)
 		return bmp
 	}, func(bmp *ui.Bitmap) {
-		renderFadeCover(bmp, iconSize, fallbackColor)
+		renderCoverBitmap(bmp, iconSize, fallbackColor, fade)
 	})
 }
 
-// renderFadeCover 在占位底上柔和淡入真实封面，避免滚动列表时图片生硬闪现。
-func renderFadeCover(bmp *ui.Bitmap, iconSize float32, fallbackColor style.Color) {
+func renderCoverBitmap(bmp *ui.Bitmap, iconSize float32, fallbackColor style.Color, fade bool) {
 	if bmp == nil {
 		ui.Column().Style(
 			style.Width(style.Fill), style.Height(style.Fill),
@@ -308,9 +316,14 @@ func renderFadeCover(bmp *ui.Bitmap, iconSize float32, fallbackColor style.Color
 		})
 		return
 	}
-	ui.Image(bmp).Fit(ui.Cover).Style(
+	attrs := []style.Attr{
 		style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-		style.Enter(style.Opacity(0)),
-		ui.Animate(&ui.Transition{Animation: artFadeAnim, Opacity: true}),
-	).PassThrough(true)
+	}
+	if fade {
+		attrs = append(attrs,
+			style.Enter(style.Opacity(0)),
+			ui.Animate(&ui.Transition{Animation: artFadeAnim, Opacity: true}),
+		)
+	}
+	ui.Image(bmp).Fit(ui.Cover).Style(attrs...).PassThrough(true)
 }

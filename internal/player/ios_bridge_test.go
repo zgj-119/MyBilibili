@@ -363,3 +363,48 @@ func TestIOSBackendAudioHLSQualitySwitchAndOffline(t *testing.T) {
 		t.Fatalf("expected underlying iOS video view closed")
 	}
 }
+
+func TestIOSAudioInstancePlayingSurvivesMidPlaybackBuffering(t *testing.T) {
+	eng := &fakeIOSEngine{}
+	hls, err := dashhls.NewServer(nil)
+	if err != nil {
+		t.Fatalf("dashhls.NewServer: %v", err)
+	}
+	defer hls.Close()
+
+	ab, _, _ := newIOSBackends(eng, nil, hls, false)
+	tmp, err := os.CreateTemp(t.TempDir(), "track-*.m4a")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	if _, err := tmp.Write([]byte("fLaCmockaudio")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("seek: %v", err)
+	}
+
+	inst, err := ab.OpenFile(tmp)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer inst.Close()
+
+	inst.Play()
+	if !inst.Playing() {
+		t.Fatalf("expected Playing()=true after Play()")
+	}
+	// 模拟移动网络播放中途短暂缓冲（AVPlayer.timeControlStatus == waitingToPlayAtSpecifiedRate）
+	eng.mu.Lock()
+	eng.state.Playing = false
+	eng.state.Buffering = true
+	eng.mu.Unlock()
+	if !inst.Playing() {
+		t.Fatalf("expected Playing()=true during mid-playback buffering while user did not pause")
+	}
+	// 用户主动暂停后 Playing() 必须为 false
+	inst.Pause()
+	if inst.Playing() {
+		t.Fatalf("expected Playing()=false after Pause()")
+	}
+}
