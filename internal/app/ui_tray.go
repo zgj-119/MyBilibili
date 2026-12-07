@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/player"
@@ -163,8 +164,8 @@ func (t *trayController) OpenPanel() {
 
 	a := t.a
 	a.resetTrayPanelState()
-	p := mygo.NewFlyout(trayFlyoutOptions(t.tray, ui.View(func(c *ui.Context) {
-		a.renderTrayPopover(c, t.openFromPanel, t.quitFromPanel)
+	p := mygo.NewFlyout(trayFlyoutOptions(t.tray, ui.View(func() {
+		a.renderTrayPopover(t.openFromPanel, t.quitFromPanel)
 	})))
 	t.mu.Lock()
 	t.panel = p
@@ -215,7 +216,7 @@ func (t *trayController) Destroy() {
 	}
 }
 
-// invalidatePanel 让已打开的浮层重绘（可在任意协程调用）。
+// invalidatePanel 让已打开的浮层刷新响应式信号（可在任意协程调用）。
 func (t *trayController) invalidatePanel() {
 	if t == nil {
 		return
@@ -224,7 +225,9 @@ func (t *trayController) invalidatePanel() {
 	p := t.panel
 	t.mu.Unlock()
 	if p != nil {
-		p.Update(func() {})
+		p.Update(func() {
+			t.a.trayRev.Update(incU64)
+		})
 	}
 }
 
@@ -437,7 +440,8 @@ func (a *App) applyTrayOpenTarget(target trayOpenTarget) {
 
 func (a *App) resetTrayPanelState() {
 	a.traySubPanel = traySubNone
-	a.trayScrub = scrubState{}
+	a.trayScrub = newScrubState()
+	a.trayRev.Update(incU64)
 }
 
 // trayToolTip 返回托盘图标悬停提示：有曲目时显示歌名与 UP 主，空闲时只显示应用名。
@@ -458,14 +462,14 @@ func trayToolTip(snap player.Snapshot) string {
 // trayStyle 是浮层在系统毛玻璃材质或自绘表面上的配色。
 type trayStyle struct {
 	pal      Palette
-	surface  ui.Color // 浮层底色（毛玻璃下为透明）
-	section  ui.Color // 分区柔和表面
-	chip     ui.Color // 胶囊底色
-	chipHot  ui.Color // 胶囊悬停 / 展开
-	divider  ui.Color
-	hover    ui.Color
-	playFill ui.Color
-	playInk  ui.Color
+	surface  style.Color // 浮层底色（毛玻璃下为透明）
+	section  style.Color // 分区柔和表面
+	chip     style.Color // 胶囊底色
+	chipHot  style.Color // 胶囊悬停 / 展开
+	divider  style.Color
+	hover    style.Color
+	playFill style.Color
+	playInk  style.Color
 }
 
 func trayStyleFor(dark, vibrancy bool) trayStyle {
@@ -479,9 +483,9 @@ func trayStyleFor(dark, vibrancy bool) trayStyle {
 		st.divider = colorWhite.Alpha(0.10)
 	case vibrancy:
 		st.section = colorWhite.Alpha(0.55)
-		st.chip = ui.RGBA(15, 23, 42, 0.06)
-		st.chipHot = ui.RGBA(15, 23, 42, 0.11)
-		st.divider = ui.RGBA(15, 23, 42, 0.10)
+		st.chip = style.RGBA(15, 23, 42, 0.06)
+		st.chipHot = style.RGBA(15, 23, 42, 0.11)
+		st.divider = style.RGBA(15, 23, 42, 0.10)
 	case dark:
 		st.surface = pal.Card
 		st.section = colorWhite.Alpha(0.045)
@@ -489,263 +493,368 @@ func trayStyleFor(dark, vibrancy bool) trayStyle {
 		st.chipHot = colorWhite.Alpha(0.13)
 		st.divider = pal.Border
 	default:
-		st.surface = ui.Hex("#FFFFFF")
+		st.surface = style.Hex("#FFFFFF")
 		st.section = pal.Canvas
-		st.chip = ui.RGBA(15, 23, 42, 0.08)
-		st.chipHot = ui.RGBA(15, 23, 42, 0.13)
+		st.chip = style.RGBA(15, 23, 42, 0.08)
+		st.chipHot = style.RGBA(15, 23, 42, 0.13)
 		st.divider = pal.Border
 	}
 	return st
 }
 
+func (a *App) bumpTray() {
+	a.trayRev.Update(incU64)
+}
+
 // renderTrayPopover 渲染状态栏迷你播控卡片（宽 336，随内容自适应高度）。
 // onOpen 唤出主窗口并跳到指定位置，onQuit 退出应用；两者都会关闭浮层。
-func (a *App) renderTrayPopover(c *ui.Context, onOpen func(trayOpenTarget), onQuit func()) {
-	vib := c.Vibrancy()
-	dark := a.darkMode
-	// 毛玻璃材质随系统外观着色，文字须跟随系统深浅以保证对比度；跟随系统主题时同理。
-	if vib || a.themePref == "system" {
-		dark = c.Theme().Dark
-	}
-	st := trayStyleFor(dark, vib)
-	pal := st.pal
-	c.SetTheme(buildUITheme(dark))
-	c.Root().Background(ui.Transparent)
+func (a *App) renderTrayPopover(onOpen func(trayOpenTarget), onQuit func()) {
+	c := ui.Current()
+	vibReader := c.Vibrancy()
+	hiddenReader := c.WindowHidden()
 
-	snap := a.trayPlayer.Snapshot()
-	if (snap.Playing || snap.Loading || snap.Buffering) && !c.WindowHidden() {
-		c.After(250 * time.Millisecond)
-	}
-	if !c.FocusTakesText() && c.Shortcut(0, ui.KeySpace) && snap.Track != nil {
-		a.trayPlayer.TogglePlayPause()
-	}
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Shortcut(0, ui.KeySpace, func() {
+		if !c.FocusTakesText() && a.trayPlayer.Snapshot().Track != nil {
+			a.trayPlayer.TogglePlayPause()
+			a.bumpTray()
+		}
+	})
 
-	box := ui.Column(c.Key("tray-root")).Width(trayPanelWidth)
-	switch {
-	case vib: // macOS 系统弹出层自带材质、圆角与阴影
-	case runtime.GOOS == "windows": // 系统负责圆角与描边
-		box.Background(st.surface)
-	default:
-		box.Background(st.surface).Radius(12).Border(1, pal.Border)
+	// 播放中按 250ms 刷新时间文本，隐藏或销毁时自动停止。
+	var cancelTick func()
+	ui.Effect(func() {
+		_ = a.trayRev.Get()
+		_ = a.playRev.Get()
+		hidden := hiddenReader.Get()
+		snap := a.trayPlayer.Snapshot()
+		if cancelTick != nil {
+			cancelTick()
+			cancelTick = nil
+		}
+		if (snap.Playing || snap.Loading || snap.Buffering) && !hidden {
+			cancelTick = c.After(250*time.Millisecond, func() {
+				a.bumpTray()
+			})
+		}
+	})
+	ui.OnCleanup(func() {
+		if cancelTick != nil {
+			cancelTick()
+		}
+	})
+
+	trayVolSig := ui.NewSignal(0.0)
+	trayVolSync := func(snap player.Snapshot) {
+		v := snap.Volume
+		if snap.Muted {
+			v = 0
+		}
+		trayVolSig.Set(v)
 	}
-	box.Padding(14, 14, 10, 14).Gap(12).Children(func() {
-		a.trayHeader(c, st, snap, onOpen)
-		a.trayTransport(c, st, snap, onOpen)
-		a.trayQuickCard(c, st, snap)
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Box(c).FillWidth().Height(1).Background(st.divider)
-			// 文字按钮自带 8px 内边距，左右外扩让图标与上方内容边缘对齐
-			ui.Row(c).AlignSelf(ui.Stretch).MarginX(-8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				if trayTextButton(c.Key("tray-open-main"), st, iconMiniWin, "打开主窗口", "打开主窗口").Clicked() {
-					onOpen(trayOpenMain)
-				}
-				if trayTextButton(c.Key("tray-quit"), st, iconTrayPower, "退出", "退出 MyBilibili").Clicked() {
-					onQuit()
-				}
+	trayVolSync(a.trayPlayer.Snapshot())
+	ui.Watch(func() uint64 {
+		return a.trayRev.Get() + a.playRev.Get()
+	}, func(_, _ uint64) {
+		trayVolSync(a.trayPlayer.Snapshot())
+	})
+
+	type themeKey struct {
+		dark bool
+		vib  bool
+	}
+	ui.DynamicOn(func() themeKey {
+		_ = a.uiRev.Get()
+		_ = a.trayRev.Get()
+		vib := vibReader.Get()
+		dark := a.darkMode
+		if vib || a.themePref == "system" {
+			dark = c.Theme().Dark
+		}
+		return themeKey{dark: dark, vib: vib}
+	}, func(tk themeKey) {
+		st := trayStyleFor(tk.dark, tk.vib)
+		pal := st.pal
+		c.SetTheme(buildUITheme(tk.dark))
+
+		boxStyle := []style.Attr{style.Width(trayPanelWidth), style.Padding(14, 14, 10, 14), style.Gap(12)}
+		switch {
+		case tk.vib: // macOS 系统弹出层自带材质、圆角与阴影
+		case runtime.GOOS == "windows": // 系统负责圆角与描边
+			boxStyle = append(boxStyle, style.Background(st.surface))
+		default:
+			boxStyle = append(boxStyle, style.Background(st.surface), style.Radius(12), style.BorderWidth(1), style.BorderColor(pal.Border))
+		}
+		ui.Column().Key("tray-root").Style(boxStyle...).Children(func() {
+			a.trayHeader(st, onOpen)
+			a.trayTransport(st, onOpen)
+			a.trayQuickCard(st, trayVolSig)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(st.divider))
+				// 文字按钮自带 8px 内边距，左右外扩让图标与上方内容边缘对齐
+				ui.Row().Style(style.AlignSelf(style.Stretch), style.Margin(0, -8, 0, -8), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					trayTextButton(st, iconMiniWin, "打开主窗口", "打开主窗口").Key("tray-open-main").OnClick(func() {
+						onOpen(trayOpenMain)
+					})
+					trayTextButton(st, iconTrayPower, "退出", "退出 MyBilibili").Key("tray-quit").OnClick(func() {
+						onQuit()
+					})
+				})
 			})
 		})
 	})
 }
 
 // trayHeader 正在播放头区：封面 + 歌名/UP 主（点击唤出主窗口）+ 红心。
-func (a *App) trayHeader(c *ui.Context, st trayStyle, snap player.Snapshot, onOpen func(trayOpenTarget)) {
+func (a *App) trayHeader(st trayStyle, onOpen func(trayOpenTarget)) {
 	pal := st.pal
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-		label := "打开 MyBilibili"
-		target := trayOpenMain
-		if snap.Track != nil {
-			label = "打开正在播放"
-			target = trayOpenNowPlaying
-		}
-		head := ui.ButtonBase(c.Key("tray-head")).Grow(1).MinWidth(0).Padding(3).MarginLeft(-3).Radius(12).
-			FocusRing(false).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-		bg := ui.Color{}
-		if head.Pressed() {
-			bg = pal.Press
-		} else if head.Hovered() {
-			bg = st.hover
-		}
-		head.Background(head.AnimateColor("tray-head-bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
-		head.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				cover := ui.Box(c.Key("tray-cover")).Size(52, 52).Radius(9).Clip().Shrink(0).Background(st.chip)
-				if snap.Track != nil {
-					bmp, _ := a.getCover(snap.Track.CoverURL)
-					cover.Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.14))
-					cover.Children(func() { renderFadeCover(c, cover, bmp, 20, pal.TextMuted) })
-				} else {
-					cover.AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, iconMusic).Size(22, 22).TextColor(pal.TextMuted)
-					})
-				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					title, sub := "尚未播放", "从主窗口挑一首歌开始听吧"
+	ui.Dynamic(func() {
+		_ = a.trayRev.Get()
+		_ = a.playRev.Get()
+		_ = a.dataRev.Get()
+		snap := a.trayPlayer.Snapshot()
+
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			label := "打开 MyBilibili"
+			target := trayOpenMain
+			if snap.Track != nil {
+				label = "打开正在播放"
+				target = trayOpenNowPlaying
+			}
+			ui.ButtonBase().Key("tray-head").Style(
+				style.Grow(1), style.MinWidth(0), style.Padding(3), style.Margin(0, 0, 0, -3),
+				style.Radius(12), style.Cursor(style.CursorPointer),
+				style.Background(style.Transparent),
+				style.Hover(style.Background(st.hover)),
+				style.Pressed(style.Background(pal.Press)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+			).FocusRing(false).Label(label).Tooltip(label).OnClick(func() {
+				onOpen(target)
+			}).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
 					if snap.Track != nil {
-						title, sub = snap.Track.DisplayTitle(), snap.Track.Subtitle()
-						if snap.StatusText != "" {
-							sub = snap.StatusText
-						} else if sub == "" {
-							sub = "哔哩哔哩"
+						ui.Box().Key("tray-cover").Style(
+							style.Width(52), style.Height(52), style.Radius(9), style.Overflow(style.Clip),
+							style.NoShrink(true), style.Background(st.chip),
+							style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.14)}),
+						).Children(func() {
+							a.renderLiveCover(snap.Track.CoverURL, 20, pal.TextMuted)
+						})
+					} else {
+						ui.Box().Key("tray-cover").Style(
+							style.Width(52), style.Height(52), style.Radius(9), style.Overflow(style.Clip),
+							style.NoShrink(true), style.Background(st.chip),
+							style.Align(style.Center), style.Justify(style.Center),
+						).Children(func() {
+							ui.Icon(iconMusic).Style(style.Width(22), style.Height(22), style.TextColor(pal.TextMuted))
+						})
+					}
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						title, sub := "尚未播放", "从主窗口挑一首歌开始听吧"
+						if snap.Track != nil {
+							title, sub = snap.Track.DisplayTitle(), snap.Track.Subtitle()
+							if snap.StatusText != "" {
+								sub = snap.StatusText
+							} else if sub == "" {
+								sub = "哔哩哔哩"
+							}
 						}
-					}
-					titleColor := pal.Text
-					if snap.Track == nil {
-						titleColor = pal.TextSecondary
-					}
-					ui.Text(c, title).FontSize(14).FontWeight(700).TextColor(titleColor).SingleLine()
-					ui.Text(c, sub).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						titleColor := pal.Text
+						if snap.Track == nil {
+							titleColor = pal.TextSecondary
+						}
+						ui.Text(title).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(titleColor), style.SingleLine(true))
+						ui.Text(sub).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
+					})
 				})
 			})
-		})
-		if head.Clicked() {
-			onOpen(target)
-		}
 
-		if snap.Track != nil {
-			liked := a.store.IsFavorite(snap.Track.Key())
-			icon, color, hLabel := iconHeart, pal.TextSecondary, "喜欢"
-			if liked {
-				icon, color, hLabel = iconHeartFill, pal.Accent, "取消喜欢"
-			}
-			if iconButton(c.Key("tray-fav"), icon, 17, color, hLabel).Shrink(0).Clicked() {
-				if nowLiked, err := a.store.ToggleFavorite(*snap.Track); err == nil {
-					if nowLiked {
-						a.showToast("已加入我喜欢的音乐")
-					} else {
-						a.showToast("已取消喜欢")
-					}
+			if snap.Track != nil {
+				tr := *snap.Track
+				liked := a.store.IsFavorite(tr.Key())
+				icon, color, hLabel := iconHeart, pal.TextSecondary, "喜欢"
+				if liked {
+					icon, color, hLabel = iconHeartFill, pal.Accent, "取消喜欢"
 				}
+				iconButton(icon, 17, color, hLabel).Key("tray-like").Style(style.NoShrink(true)).OnClick(func() {
+					if nowLiked, err := a.store.ToggleFavorite(tr); err == nil {
+						a.bumpData()
+						a.bumpTray()
+						if nowLiked {
+							a.showToast("已加入我喜欢的音乐")
+						} else {
+							a.showToast("已取消喜欢")
+						}
+					}
+				})
 			}
-		}
+		})
 	})
 }
 
 // trayTransport 进度条 + 时间 + 核心播控行。
-func (a *App) trayTransport(c *ui.Context, st trayStyle, snap player.Snapshot, onOpen func(trayOpenTarget)) {
+func (a *App) trayTransport(st trayStyle, onOpen func(trayOpenTarget)) {
 	pal := st.pal
-	hasTrack := snap.Track != nil
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 		scrubber(
-			c.Key("tray-scrub"),
 			&a.trayScrub,
-			snap.Position,
-			snap.Duration,
-			snap.Speed,
-			snap.Playing,
+			a.trayRev,
+			func() time.Duration { return a.trayPlayer.Snapshot().Position },
+			func() time.Duration { return a.trayPlayer.Snapshot().Duration },
+			func() float64 { return a.trayPlayer.Snapshot().Speed },
+			func() bool { return a.trayPlayer.Snapshot().Playing },
 			pal.Text.Alpha(0.14),
 			pal.Text.Alpha(0.86),
 			14,
 			func(target time.Duration) {
-				if hasTrack {
+				if a.trayPlayer.Snapshot().Track != nil {
 					a.trayPlayer.Seek(target)
+					a.bumpTray()
 				}
 			},
-		).FillWidth().Disabled(!hasTrack)
-		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, formatDuration(snap.Position)).FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
-			ui.Text(c, formatDuration(snap.Duration)).FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
+		).Key("tray-scrub").Style(style.Width(style.Fill)).Disabled(func() bool {
+			_ = a.trayRev.Get()
+			_ = a.playRev.Get()
+			return a.trayPlayer.Snapshot().Track == nil
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Text(func() string {
+				_ = a.trayRev.Get()
+				_ = a.playRev.Get()
+				return formatDuration(a.trayPlayer.Snapshot().Position)
+			}).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
+			ui.Text(func() string {
+				_ = a.trayRev.Get()
+				_ = a.playRev.Get()
+				return formatDuration(a.trayPlayer.Snapshot().Duration)
+			}).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
 		})
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
-		loopIcon, loopColor := iconRepeat, pal.TextSecondary
-		switch snap.LoopMode {
-		case player.LoopOne:
-			loopIcon, loopColor = iconRepeat1, pal.Accent
-		case player.LoopShuffle:
-			loopIcon, loopColor = iconShuffle, pal.Accent
-		}
-		if iconButton(c.Key("tray-loop"), loopIcon, 15, loopColor, "播放模式："+snap.LoopMode.Label()).Clicked() {
-			a.trayPlayer.CycleLoopMode()
-		}
-		if iconButton(c.Key("tray-prev"), iconPrev, 18, pal.Text, "上一首").Disabled(!hasTrack).Clicked() {
-			a.trayPlayer.Previous()
-		}
-		if trayPlayButton(c.Key("tray-play"), st, snap.Playing, hasTrack).Disabled(!hasTrack).Clicked() {
-			a.trayPlayer.TogglePlayPause()
-		}
-		if iconButton(c.Key("tray-next"), iconNext, 18, pal.Text, "下一首").Disabled(!hasTrack).Clicked() {
-			a.trayPlayer.Next()
-		}
-		mvColor := pal.TextSecondary
-		if snap.VideoMode != player.VideoOff {
-			mvColor = pal.Accent
-		}
-		if iconButton(c.Key("tray-mv"), iconTrayMV, 16, mvColor, "在主窗口看 MV").Disabled(!hasTrack).Clicked() {
-			onOpen(trayOpenMV)
-		}
+	ui.Dynamic(func() {
+		_ = a.trayRev.Get()
+		_ = a.playRev.Get()
+		snap := a.trayPlayer.Snapshot()
+		hasTrack := snap.Track != nil
+
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+			loopIcon, loopColor := iconRepeat, pal.TextSecondary
+			switch snap.LoopMode {
+			case player.LoopOne:
+				loopIcon, loopColor = iconRepeat1, pal.Accent
+			case player.LoopShuffle:
+				loopIcon, loopColor = iconShuffle, pal.Accent
+			}
+			iconButton(loopIcon, 15, loopColor, "播放模式："+snap.LoopMode.Label()).Key("tray-loop").OnClick(func() {
+				a.trayPlayer.CycleLoopMode()
+				a.bumpTray()
+			})
+			iconButton(iconPrev, 18, pal.Text, "上一首").Key("tray-prev").Disabled(!hasTrack).OnClick(func() {
+				a.trayPlayer.Previous()
+				a.bumpTray()
+			})
+			trayPlayButton(st, snap.Playing, hasTrack).Key("tray-play").Disabled(!hasTrack).OnClick(func() {
+				a.trayPlayer.TogglePlayPause()
+				a.bumpTray()
+			})
+			iconButton(iconNext, 18, pal.Text, "下一首").Key("tray-next").Disabled(!hasTrack).OnClick(func() {
+				a.trayPlayer.Next()
+				a.bumpTray()
+			})
+			mvColor := pal.TextSecondary
+			if snap.VideoMode != player.VideoOff {
+				mvColor = pal.Accent
+			}
+			iconButton(iconTrayMV, 16, mvColor, "在主窗口看 MV").Key("tray-mv").Disabled(!hasTrack).OnClick(func() {
+				onOpen(trayOpenMV)
+			})
+		})
 	})
 }
 
 // trayQuickCard 音量条 + 快捷胶囊 + 行内展开区（音质 / 接下来播放）。
-func (a *App) trayQuickCard(c *ui.Context, st trayStyle, snap player.Snapshot) {
+func (a *App) trayQuickCard(st trayStyle, volSig *ui.Signal[float64]) {
 	pal := st.pal
-	hasQuality := snap.Track != nil && snap.AudioQuality != ""
-	if a.traySubPanel == traySubQuality && !hasQuality {
-		a.traySubPanel = traySubNone
-	}
-	ui.Column(c).FillWidth().Radius(12).Background(st.section).Padding(6, 10, 10, 10).Gap(8).Children(func() {
-		// 音量
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-			muteLabel := "静音"
-			if snap.Muted {
-				muteLabel = "取消静音"
-			}
-			if iconButton(c.Key("tray-mute"), volumeIcon(snap.Volume, snap.Muted), 15, pal.TextSecondary, muteLabel).MarginLeft(-6).Clicked() {
-				a.trayPlayer.ToggleMute()
-			}
-			a.trayVolumeSlider(c, st, snap)
-			vol := snap.Volume
-			if snap.Muted {
-				vol = 0
-			}
-			ui.Textf(c, "%d%%", int(vol*100+0.5)).FontSize(11).FontWeight(600).FontFeatures("tnum").
-				TextColor(pal.TextMuted).Width(34).TextAlign(ui.End).NoWrap()
+	ui.Column().Style(style.Width(style.Fill), style.Radius(12), style.Background(st.section), style.Padding(6, 10, 10, 10), style.Gap(8)).Children(func() {
+		// 音量行（滑块持久挂载，不随播放刷新重建）
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+			ui.Dynamic(func() {
+				_ = a.trayRev.Get()
+				_ = a.playRev.Get()
+				snap := a.trayPlayer.Snapshot()
+				muteLabel := "静音"
+				if snap.Muted {
+					muteLabel = "取消静音"
+				}
+				iconButton(volumeIcon(snap.Volume, snap.Muted), 15, pal.TextSecondary, muteLabel).Key("tray-mute").Style(style.Margin(0, 0, 0, -6)).OnClick(func() {
+					a.trayPlayer.ToggleMute()
+					a.bumpTray()
+				})
+			})
+			a.trayVolumeSlider(st, volSig)
+			ui.Text(func() string {
+				return fmt.Sprintf("%d%%", int(volSig.Get()*100+0.5))
+			}).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.Width(34), style.TextAlign(style.End), style.NoWrap(true))
 		})
 
-		// 快捷胶囊
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			if deskSupported {
-				if trayChip(c.Key("tray-desk"), st, iconDesk, "桌面歌词", "桌面歌词", a.deskCfg.Enabled, false, nil).Clicked() {
-					a.SetDeskEnabled(!a.deskCfg.Enabled)
-				}
-				lockIcon, lockLabel := iconUnlock, "锁定桌面歌词"
-				if a.deskCfg.Locked {
-					lockIcon, lockLabel = iconLock, "解锁桌面歌词"
-				}
-				lock := trayChip(c.Key("tray-desk-lock"), st, lockIcon, "", lockLabel, a.deskCfg.Locked, false, nil)
-				if !a.deskCfg.Enabled {
-					// 禁用时保留一圈发丝轮廓，避免在浅色卡片上与底色糊成一片
-					lock.Border(1, pal.Text.Alpha(0.12))
-				}
-				if lock.Disabled(!a.deskCfg.Enabled).Clicked() {
-					a.SetDeskLocked(!a.deskCfg.Locked)
-				}
+		// 快捷胶囊 + 行内展开区
+		ui.Dynamic(func() {
+			_ = a.trayRev.Get()
+			_ = a.playRev.Get()
+			_ = a.uiRev.Get()
+			snap := a.trayPlayer.Snapshot()
+			hasQuality := snap.Track != nil && snap.AudioQuality != ""
+			subPanel := a.traySubPanel
+			if subPanel == traySubQuality && !hasQuality {
+				subPanel = traySubNone
 			}
-			ui.Spacer(c)
-			if hasQuality {
-				open := a.traySubPanel == traySubQuality
-				if trayChip(c.Key("tray-quality"), st, nil, snap.AudioQuality, "切换音质", false, open, &open).Clicked() {
-					a.toggleTraySubPanel(traySubQuality)
-					if a.traySubPanel == traySubQuality && len(snap.AvailableQualities) == 0 {
-						a.trayPlayer.EnsureStreamOptions()
+
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				if deskSupported {
+					trayChip(st, iconDesk, "桌面歌词", "桌面歌词", a.deskCfg.Enabled, false, nil).Key("tray-desk").OnClick(func() {
+						a.SetDeskEnabled(!a.deskCfg.Enabled)
+						a.bumpTray()
+					})
+					lockIcon, lockLabel := iconUnlock, "锁定桌面歌词"
+					if a.deskCfg.Locked {
+						lockIcon, lockLabel = iconLock, "解锁桌面歌词"
 					}
+					lock := trayChip(st, lockIcon, "", lockLabel, a.deskCfg.Locked, false, nil).Key("tray-desk-lock")
+					if !a.deskCfg.Enabled {
+						lock.Style(style.BorderWidth(1), style.BorderColor(pal.Text.Alpha(0.12)))
+					}
+					lock.Disabled(!a.deskCfg.Enabled).OnClick(func() {
+						a.SetDeskLocked(!a.deskCfg.Locked)
+						a.bumpTray()
+					})
 				}
-			}
-			open := a.traySubPanel == traySubQueue
-			if trayChip(c.Key("tray-queue"), st, iconQueue, fmt.Sprintf("%d", len(snap.Queue)), "待播队列", false, open, &open).Clicked() {
-				a.toggleTraySubPanel(traySubQueue)
+				ui.Spacer()
+				if hasQuality {
+					open := subPanel == traySubQuality
+					trayChip(st, nil, snap.AudioQuality, "切换音质", false, open, &open).Key("tray-quality").OnClick(func() {
+						a.toggleTraySubPanel(traySubQuality)
+						if a.traySubPanel == traySubQuality && len(snap.AvailableQualities) == 0 {
+							a.trayPlayer.EnsureStreamOptions()
+						}
+						a.bumpTray()
+					})
+				}
+				open := subPanel == traySubQueue
+				trayChip(st, iconQueue, fmt.Sprintf("%d", len(snap.Queue)), "待播队列", false, open, &open).Key("tray-queue").OnClick(func() {
+					a.toggleTraySubPanel(traySubQueue)
+					a.bumpTray()
+				})
+			})
+
+			switch subPanel {
+			case traySubQuality:
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(st.divider))
+				a.trayQualityList(st, snap)
+			case traySubQueue:
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(st.divider))
+				a.trayQueueList(st, snap)
 			}
 		})
-
-		switch a.traySubPanel {
-		case traySubQuality:
-			ui.Box(c).FillWidth().Height(1).Background(st.divider)
-			a.trayQualityList(c, st, snap)
-		case traySubQueue:
-			ui.Box(c).FillWidth().Height(1).Background(st.divider)
-			a.trayQueueList(c, st, snap)
-		}
 	})
 }
 
@@ -758,27 +867,63 @@ func (a *App) toggleTraySubPanel(which int) {
 }
 
 // trayVolumeSlider 横向自绘音量条：拖拽/点击调节 0..1，滚轮微调，平滑同步主播放器。
-func (a *App) trayVolumeSlider(c *ui.Context, st trayStyle, snap player.Snapshot) {
+func (a *App) trayVolumeSlider(st trayStyle, volSig *ui.Signal[float64]) {
 	pal := st.pal
-	vol := snap.Volume
-	if snap.Muted {
-		vol = 0
-	}
 	const knobPad float32 = 7
-	s := ui.SliderBase(c.Key("tray-vol"), &vol, 0, 1).Grow(1).Height(22).Padding(0, knobPad).
-		FocusRing(false).Label("音量").Cursor(ui.CursorPointer)
-	s.HandleInput(func(ev ui.InputEvent) bool {
-		return handleVolumeScroll(ev, vol, func(nv float64) {
-			a.trayPlayer.SetVolume(nv)
-			_ = a.store.SetVolume(nv)
-		})
-	})
-	hotTarget := float32(0)
-	if s.Hovered() || s.Pressed() {
-		hotTarget = 1
+	hotSig := ui.NewSignal(false)
+	held := false
+	hotAnim := ui.AnimateTo(func() float32 {
+		if hotSig.Get() {
+			return 1
+		}
+		return 0
+	}, ui.Snappy)
+
+	applyVol := func(nv float64) {
+		volSig.Set(nv)
+		a.trayPlayer.SetVolume(nv)
+		_ = a.store.SetVolume(nv)
+		a.bumpTray()
 	}
-	hot := s.AnimateTo("tray-vol-hot", hotTarget, ui.Snappy)
-	s.Draw(func(p *ui.Painter, r ui.Rect) {
+
+	sl := ui.SliderBase(volSig, 0, 1).Key("tray-vol").Style(
+		style.Grow(1), style.Height(22), style.Padding(0, knobPad), style.Cursor(style.CursorPointer),
+	).FocusRing(false).Label("音量")
+	sl.OnScroll(func(ev ui.ScrollEvent) bool {
+		return handleVolumeScroll(ev, volSig.Peek(), applyVol)
+	})
+	sl.OnHover(func(in bool) {
+		hotSig.Set(in || held)
+		sl.Repaint()
+	})
+	sl.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				held = true
+				hotSig.Set(true)
+				sl.Repaint()
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if held {
+				held = false
+				hotSig.Set(false)
+				sl.Repaint()
+			}
+		}
+	})
+	sl.OnChange(func() {
+		applyVol(volSig.Peek())
+		sl.Repaint()
+	})
+	ui.Effect(func() {
+		_ = volSig.Get()
+		_ = hotAnim.Get()
+		sl.Repaint()
+	})
+	sl.Draw(func(p *ui.Painter, r ui.Rect) {
+		hot := hotAnim.Peek()
+		vol := volSig.Peek()
 		thick := 4 + 1.5*hot
 		x0, x1 := r.X+knobPad, r.X+r.W-knobPad
 		span := max(float32(1), x1-x0)
@@ -791,26 +936,22 @@ func (a *App) trayVolumeSlider(c *ui.Context, st trayStyle, snap player.Snapshot
 		}
 		k := 10 + 2*hot
 		knob := ui.Rect{X: head - k/2, Y: r.Y + (r.H-k)/2, W: k, H: k}
-		p.Shadow(knob, k/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.28))
+		p.Shadow(knob, k/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.28))
 		p.Fill(knob, colorWhite, k/2)
 	})
-	if s.Changed() {
-		a.trayPlayer.SetVolume(vol)
-		_ = a.store.SetVolume(vol)
-	}
 }
 
 // trayQualityList 行内展开的音质档位列表。
-func (a *App) trayQualityList(c *ui.Context, st trayStyle, snap player.Snapshot) {
+func (a *App) trayQualityList(st trayStyle, snap player.Snapshot) {
 	pal := st.pal
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 8, 2, 8).Children(func() {
-			ui.Text(c, "选择音质").FontSize(12).FontWeight(700).TextColor(pal.Text).NoWrap()
-			ui.Text(c, "默认："+audioPrefLabel(snap.PreferredAudioID)).FontSize(10.5).TextColor(pal.TextMuted).NoWrap()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Padding(0, 8, 2, 8)).Children(func() {
+			ui.Text("选择音质").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Text), style.NoWrap(true))
+			ui.Text("默认："+audioPrefLabel(snap.PreferredAudioID)).Style(style.FontSize(10.5), style.TextColor(pal.TextMuted), style.NoWrap(true))
 		})
 		if snap.OfflinePlaying {
-			ui.Box(c).FillWidth().Padding(4, 8).Radius(6).Background(pal.AccentSoft).Children(func() {
-				ui.Text(c, "当前正播本地离线文件").FontSize(11).TextColor(pal.Accent).NoWrap()
+			ui.Box().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(pal.AccentSoft)).Children(func() {
+				ui.Text("当前正播本地离线文件").Style(style.FontSize(11), style.TextColor(pal.Accent), style.NoWrap(true))
 			})
 		}
 		if len(snap.AvailableQualities) == 0 {
@@ -818,197 +959,178 @@ func (a *App) trayQualityList(c *ui.Context, st trayStyle, snap player.Snapshot)
 			if snap.OfflinePlaying {
 				msg = "正在获取在线可选音质…"
 			}
-			ui.Text(c, msg).FontSize(12).TextColor(pal.TextMuted).Padding(6, 8)
+			ui.Text(msg).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.Padding(6, 8))
 			return
 		}
 		for _, opt := range snap.AvailableQualities {
-			active := !snap.OfflinePlaying && snap.AudioQualityID == opt.ID
-			row := ui.ButtonBase(c.Key(fmt.Sprintf("tray-q-%d", opt.ID))).FillWidth().Padding(6, 8).Radius(8).
-				FocusRing(false).Label(opt.Label).Checked(active).Cursor(ui.CursorPointer)
-			bg, fg := ui.Color{}, pal.Text
-			switch {
-			case active:
+			o := opt
+			active := !snap.OfflinePlaying && snap.AudioQualityID == o.ID
+			bg, fg := style.Transparent, pal.Text
+			hover := style.Hover(style.Background(st.hover))
+			if active {
 				bg, fg = pal.AccentSoft, pal.Accent
-			case row.Hovered():
-				bg = st.hover
+				hover = style.Of()
 			}
-			row.Background(row.AnimateColor("tray-q-bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
-			row.Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, opt.Label).FontSize(12.5).FontWeight(600).TextColor(fg).NoWrap().Grow(1)
+			ui.ButtonBase().Key(fmt.Sprintf("tray-q-%d", o.ID)).Style(
+				style.Width(style.Fill), style.Padding(6, 8), style.Radius(8), style.Cursor(style.CursorPointer),
+				style.Background(bg), hover,
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+			).FocusRing(false).Label(o.Label).Checked(active).OnClick(func() {
+				if !active {
+					a.trayPlayer.SelectAudioQuality(o.ID)
+				}
+				a.traySubPanel = traySubNone
+				a.bumpTray()
+			}).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(o.Label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(fg), style.NoWrap(true), style.Grow(1))
 					hint := ""
-					if opt.IsFLAC {
+					if o.IsFLAC {
 						hint = "FLAC"
-					} else if opt.Bandwidth > 0 {
-						hint = fmt.Sprintf("%d kbps", opt.Bandwidth/1000)
+					} else if o.Bandwidth > 0 {
+						hint = fmt.Sprintf("%d kbps", o.Bandwidth/1000)
 					}
 					if hint != "" {
-						ui.Text(c, hint).FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
+						ui.Text(hint).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
 					}
-					ui.Box(c).Size(14, 14).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Box().Style(style.Width(14), style.Height(14), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						if active {
-							ui.Icon(c, iconCheck).Size(13, 13).TextColor(pal.Accent)
+							ui.Icon(iconCheck).Style(style.Width(13), style.Height(13), style.TextColor(pal.Accent))
 						}
 					})
 				})
 			})
-			if row.Clicked() {
-				if !active {
-					a.trayPlayer.SelectAudioQuality(opt.ID)
-				}
-				a.traySubPanel = traySubNone
-			}
 		}
 	})
 }
 
 // trayQueueList 行内展开的「接下来播放」列表：可见 4 行、超出滚动，点击直接切歌。
-func (a *App) trayQueueList(c *ui.Context, st trayStyle, snap player.Snapshot) {
+func (a *App) trayQueueList(st trayStyle, snap player.Snapshot) {
 	pal := st.pal
 	start := snap.QueueIndex + 1
 	if start < 0 {
 		start = 0
 	}
 	upcoming := max(0, len(snap.Queue)-start)
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 8, 2, 8).Children(func() {
-			ui.Text(c, "接下来播放").FontSize(12).FontWeight(700).TextColor(pal.Text).NoWrap()
-			ui.Textf(c, "共 %d 首", upcoming).FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Padding(0, 8, 2, 8)).Children(func() {
+			ui.Text("接下来播放").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(pal.Text), style.NoWrap(true))
+			ui.Textf("共 %d 首", upcoming).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true))
 		})
 		if upcoming == 0 {
 			msg := "已经是最后一首了"
 			if len(snap.Queue) == 0 {
 				msg = "队列还是空的"
 			}
-			ui.Text(c, msg).FontSize(12).TextColor(pal.TextMuted).Padding(6, 8)
+			ui.Text(msg).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.Padding(6, 8))
 			return
 		}
 		end := min(len(snap.Queue), start+trayQueueMax)
-		list := ui.Scroll(c.Key("tray-queue-scroll")).FillWidth()
+		svStyle := []style.Attr{style.Width(style.Fill)}
 		if end-start > trayQueueVisible {
-			list.Height(float32(trayQueueVisible * trayQueueRowH)) // 严格整数行，视口底边不出现半截行
+			svStyle = append(svStyle, style.Height(float32(trayQueueVisible*trayQueueRowH)))
 		}
-		list.Children(func() {
-			ui.Column(c).FillWidth().Children(func() {
+		ui.ScrollView().Key("tray-queue-scroll").Style(svStyle...).Children(func() {
+			ui.Column().Style(style.Width(style.Fill)).Children(func() {
 				for i := start; i < end; i++ {
 					tr := snap.Queue[i]
 					idx := i
-					row := ui.ButtonBase(c.Key(fmt.Sprintf("tray-qi-%d-%s", idx, tr.Key()))).FillWidth().Height(trayQueueRowH).
-						Padding(0, 8).Radius(8).AlignItems(ui.Center).
-						FocusRing(false).Label(tr.DisplayTitle()).Cursor(ui.CursorPointer)
-					bg := ui.Color{}
-					if row.Hovered() {
-						bg = st.hover
-					}
-					row.Background(row.AnimateColor("tray-qi-bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
-					row.Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-							bmp, _ := a.getCover(tr.CoverURL)
-							thumb := ui.Box(c.Key(fmt.Sprintf("tray-qc-%d", idx))).Size(32, 32).Radius(6).Clip().Shrink(0).Background(st.chip)
-							thumb.Children(func() { renderFadeCover(c, thumb, bmp, 12, pal.TextMuted) })
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, tr.DisplayTitle()).FontSize(12.5).FontWeight(600).TextColor(pal.Text).SingleLine()
-								ui.Text(c, tr.Subtitle()).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ui.ButtonBase().Key(fmt.Sprintf("tray-qi-%d-%s", idx, tr.Key())).Style(
+						style.Width(style.Fill), style.Height(trayQueueRowH), style.Padding(0, 8),
+						style.Radius(8), style.Align(style.Center), style.Cursor(style.CursorPointer),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(st.hover)),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+					).FocusRing(false).Label(tr.DisplayTitle()).OnClick(func() {
+						a.trayPlayer.PlayAt(idx)
+						a.bumpTray()
+					}).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+							ui.Box().Key(fmt.Sprintf("tray-qc-%d", idx)).Style(
+								style.Width(32), style.Height(32), style.Radius(6), style.Overflow(style.Clip),
+								style.NoShrink(true), style.Background(st.chip),
+							).Children(func() {
+								a.renderLiveCover(tr.CoverURL, 12, pal.TextMuted)
 							})
-							ui.Text(c, formatSeconds(tr.Duration)).FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextMuted).NoWrap().Shrink(0)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+								ui.Text(tr.DisplayTitle()).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
+								ui.Text(tr.Subtitle()).Style(style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+							})
+							ui.Text(formatSeconds(tr.Duration)).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(pal.TextMuted), style.NoWrap(true), style.NoShrink(true))
 						})
 					})
-					if row.Clicked() {
-						a.trayPlayer.PlayAt(idx)
-					}
 				}
 			})
 		})
 	})
 }
 
-// trayPlayButton 浮层居中 38×38 圆形主播放/暂停按钮，带按压回弹与图标弹簧形变。
-// 空闲（无曲目）时改为柔和的弱化圆钮，避免比两侧禁用的上下首更抢眼。
-func trayPlayButton(c *ui.Context, st trayStyle, playing, enabled bool) ui.Element {
+// trayPlayButton 浮层居中 38×38 圆形主播放/暂停按钮，带悬停/按压缩放反馈。
+func trayPlayButton(st trayStyle, playing, enabled bool) ui.Element {
 	label := "播放"
+	icon := iconPlay
 	if playing {
 		label = "暂停"
+		icon = iconPause
 	}
 	fill, ink := st.playFill, st.playInk
 	if !enabled {
 		fill, ink = st.chipHot, st.pal.TextSecondary
 	}
 	const box, iconSize float32 = 38, 16
-	b := ui.ButtonBase(c).Size(box, box).Radius(box / 2).Background(fill).
-		AlignItems(ui.Center).Justify(ui.Center).
-		FocusRing(false).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-	scale := float32(1)
-	if b.Pressed() {
-		scale = 0.91
-	} else if b.Hovered() {
-		scale = 1.05
-	}
-	ps := b.AnimateTo("tray-play-press", scale, ui.Snappy)
-	b.Scale(ps, ps)
-	to := float32(0)
-	if playing {
-		to = 1
-	}
-	v := b.AnimateTo("tray-play-morph", to, ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.25}})
+	b := ui.ButtonBase().Style(
+		style.Width(box), style.Height(box), style.Radius(box/2),
+		style.Background(fill), style.TextColor(ink),
+		style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+		style.Hover(style.Scale(1.05)),
+		style.Pressed(style.Scale(0.91)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true, Colors: true}),
+	).FocusRing(false).Label(label).Tooltip(label)
 	b.Children(func() {
-		ui.Box(c).Size(iconSize, iconSize).Children(func() {
-			for _, it := range []struct {
-				svg   *ui.SVG
-				shown float32
-			}{{iconPlay, 1 - v}, {iconPause, v}} {
-				if it.shown <= 0.01 {
-					continue
-				}
-				sc := 0.45 + 0.55*it.shown
-				ui.Icon(c, it.svg).Absolute().Top(0).Left(0).Size(iconSize, iconSize).TextColor(ink).Scale(sc, sc).Opacity(min(it.shown, 1))
-			}
-		})
+		ui.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize), style.TextColor(ink))
 	})
 	return b
 }
 
 // trayChip 紧凑胶囊开关：可带图标、文字与展开箭头；on 为开启高亮，expanded 非空时显示展开箭头。
-func trayChip(c *ui.Context, st trayStyle, icon *ui.SVG, text, label string, on, open bool, expanded *bool) ui.Element {
+func trayChip(st trayStyle, icon *ui.SVG, text, label string, on, open bool, expanded *bool) ui.Element {
 	pal := st.pal
-	b := ui.ButtonBase(c).Height(28).Radius(14).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
-		FocusRing(false).Label(label).Tooltip(label).Checked(on || open).Cursor(ui.CursorPointer)
+	sizeAttr := style.Padding(0, 10)
 	if text == "" {
-		b.Width(28)
-	} else {
-		b.Padding(0, 10)
+		sizeAttr = style.Width(28)
 	}
 	bg, fg := st.chip, pal.TextSecondary
+	hoverBg, hoverFg := st.chipHot, pal.Text
 	switch {
 	case on:
 		bg, fg = pal.AccentSoft, pal.Accent
-		if b.Hovered() {
-			bg = pal.Accent.Alpha(0.22)
-		}
+		hoverBg, hoverFg = pal.Accent.Alpha(0.22), pal.Accent
 	case open:
 		bg, fg = st.chipHot, pal.Text
-	case b.Hovered():
-		bg, fg = st.chipHot, pal.Text
 	}
-	scale := float32(1)
-	if b.Pressed() {
-		scale = 0.95
-	}
-	s := b.AnimateTo("tray-chip-press", scale, ui.Snappy)
-	b.Background(b.AnimateColor("tray-chip-bg", bg, ui.Animation{Duration: 120 * time.Millisecond})).Scale(s, s)
+	b := ui.ButtonBase().Style(
+		style.Height(28), sizeAttr, style.Radius(14),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		style.Cursor(style.CursorPointer),
+		style.Background(bg), style.TextColor(fg),
+		style.Hover(style.Background(hoverBg), style.TextColor(hoverFg)),
+		style.Pressed(style.Scale(0.95)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true, Colors: true}),
+	).FocusRing(false).Label(label).Tooltip(label).Checked(on || open)
 	b.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
 			if icon != nil {
-				ui.Icon(c, icon).Size(14, 14).TextColor(fg)
+				ui.Icon(icon).Style(style.Width(14), style.Height(14), style.TextColor(fg))
 			}
 			if text != "" {
-				ui.Text(c, text).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(fg).NoWrap()
+				ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(fg), style.NoWrap(true))
 			}
 			if expanded != nil {
 				chev := iconDown
 				if *expanded {
 					chev = iconTrayUp
 				}
-				ui.Icon(c, chev).Size(11, 11).TextColor(fg.Alpha(0.75))
+				ui.Icon(chev).Style(style.Width(11), style.Height(11), style.TextColor(fg.Alpha(0.75)))
 			}
 		})
 	})
@@ -1016,21 +1138,20 @@ func trayChip(c *ui.Context, st trayStyle, icon *ui.SVG, text, label string, on,
 }
 
 // trayTextButton 底栏轻量文字按钮（图标 + 文字，悬停浮现柔和底色）。
-func trayTextButton(c *ui.Context, st trayStyle, icon *ui.SVG, text, label string) ui.Element {
+func trayTextButton(st trayStyle, icon *ui.SVG, text, label string) ui.Element {
 	pal := st.pal
-	b := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(8).AlignItems(ui.Center).
-		FocusRing(false).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-	bg, fg := ui.Color{}, pal.TextSecondary
-	if b.Pressed() {
-		bg, fg = pal.Press, pal.Text
-	} else if b.Hovered() {
-		bg, fg = st.hover, pal.Text
-	}
-	b.Background(b.AnimateColor("tray-tb-bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
+	b := ui.ButtonBase().Style(
+		style.Height(28), style.Padding(0, 8), style.Radius(8),
+		style.Align(style.Center), style.Cursor(style.CursorPointer),
+		style.Background(style.Transparent), style.TextColor(pal.TextSecondary),
+		style.Hover(style.Background(st.hover), style.TextColor(pal.Text)),
+		style.Pressed(style.Background(pal.Press), style.TextColor(pal.Text)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond}, Colors: true}),
+	).FocusRing(false).Label(label).Tooltip(label)
 	b.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Icon(c, icon).Size(14, 14).TextColor(fg)
-			ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).NoWrap()
+		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Icon(icon).Style(style.Width(14), style.Height(14))
+			ui.Text(text).Style(style.FontSize(12), style.FontWeight(500), style.NoWrap(true))
 		})
 	})
 	return b

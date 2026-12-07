@@ -195,6 +195,8 @@ func seedBiliComments(a *App, track bilibili.Track) {
 		},
 	}
 	a.dataMu.Unlock()
+	a.bumpData()
+	a.bumpUI()
 }
 
 func saveTestPNG(t *testing.T, tt *ui.Tester, path string) {

@@ -39,7 +39,7 @@ type AudioBackend interface {
 // 桌面端封装 mygo/ui/video，Android 端封装 Media3 ExoPlayer + TextureView，
 // iOS 端封装 AVPlayer + AVPlayerLayer 原生视图。
 type VideoInstance interface {
-	Render(c *ui.Context) ui.Element
+	Render() ui.Element
 	Play()
 	Pause()
 	Close()

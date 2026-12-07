@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 func TestRubberband(t *testing.T) {
@@ -44,7 +44,7 @@ func TestExtractDominantAccentAndBackdrop(t *testing.T) {
 	}
 
 	topBg, footBg := backdropGradientColors(accent)
-	if topBg == (ui.Color{}) || footBg == (ui.Color{}) {
+	if topBg == (s.Color{}) || footBg == (s.Color{}) {
 		t.Fatalf("backdropGradientColors returned zero colors")
 	}
 	// 顶部色应比底部更亮，且整体保持深沉可读性
@@ -53,8 +53,8 @@ func TestExtractDominantAccentAndBackdrop(t *testing.T) {
 	}
 
 	// 纯灰封面应回退为冷炭蓝黑渐变而非发雾死灰
-	grayTop, grayFoot := backdropGradientColors(ui.RGB(128, 128, 128))
-	if grayTop != ui.Hex("#20222B") || grayFoot != ui.Hex("#0B0B10") {
+	grayTop, grayFoot := backdropGradientColors(s.RGB(128, 128, 128))
+	if grayTop != s.Hex("#20222B") || grayFoot != s.Hex("#0B0B10") {
 		t.Fatalf("unexpected neutral fallback: top=%+v foot=%+v", grayTop, grayFoot)
 	}
 

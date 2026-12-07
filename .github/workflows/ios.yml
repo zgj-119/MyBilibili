@@ -5,6 +5,8 @@ on:
   push:
     branches: ["main", "ios*"]
     paths:
+      - "go.mod"
+      - "go.sum"
       - "mygo.json"
       - "main.go"
       - "internal/iosmedia/**"
@@ -19,6 +21,8 @@ on:
       - ".github/workflows/ios.yml"
   pull_request:
     paths:
+      - "go.mod"
+      - "go.sum"
       - "mygo.json"
       - "main.go"
       - "internal/iosmedia/**"
@@ -61,7 +65,7 @@ jobs:
       - name: Check native module, unit tests, and mobile E2E
         run: |
           go tool mygo native check internal/iosmedia
-          go vet ./...
+          go tool mygo vet .
           go test -race -count=1 ./internal/dashhls ./internal/player ./internal/updater ./internal/bilibili ./internal/library ./internal/recommend ./internal/app
           go test -race -count=1 -run TestMobile .
 

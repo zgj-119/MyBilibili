@@ -62,7 +62,7 @@ func TestAppViewNavigationAndPlaylistFlow(t *testing.T) {
 	if err := tt.Click("桌面悬浮歌词"); err != nil {
 		t.Fatalf("click desk lyrics switch: %v", err)
 	}
-	tt.Scroll(600, 400, 0, 640)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 640)
 	tt.Frame()
 	if err := tt.Click("2 GB"); err != nil {
 		t.Fatalf("click 2 GB cache cap: %v", err)

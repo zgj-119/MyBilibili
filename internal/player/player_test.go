@@ -366,11 +366,11 @@ func TestLiveAudioStreamDecodeAndSeek(t *testing.T) {
 	defer cancel()
 
 	client := bilibili.NewClient()
-	tracks, err := client.SearchVideos(ctx, "夜曲 周杰伦", 1)
-	if err != nil || len(tracks) == 0 {
-		t.Fatalf("SearchVideos: %v", err)
+	page, err := client.SearchVideosPage(ctx, "夜曲 周杰伦", 1, bilibili.SearchOrderDefault)
+	if err != nil || len(page.Tracks) == 0 {
+		t.Fatalf("SearchVideosPage: %v", err)
 	}
-	streams, err := client.PlayURL(ctx, tracks[0].BVID, 0)
+	streams, err := client.PlayURL(ctx, page.Tracks[0].BVID, 0)
 	if err != nil || streams.BestAudio == nil {
 		t.Fatalf("PlayURL: %v", err)
 	}

@@ -1084,6 +1084,11 @@ func computeVideoSync(
 	return act
 }
 
+// VideoInstance 返回主线程当前持有的原生视频实例（仅限主 UI 线程读取）。
+func (c *Controller) VideoInstance() VideoInstance {
+	return c.videoPlayer
+}
+
 // SyncVideoOnMainThread 必须在主线程（如 UI view 内）调用，安全驱动静音 VideoInstance 的打开、对齐与关闭。
 func (c *Controller) SyncVideoOnMainThread() VideoInstance {
 	c.mu.Lock()

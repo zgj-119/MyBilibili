@@ -614,15 +614,6 @@ func parseColonDuration(raw string) int {
 	return total
 }
 
-// SearchVideos 按关键词搜索 B 站视频（默认综合排序，支持翻页）。
-func (c *Client) SearchVideos(ctx context.Context, keyword string, page int) ([]Track, error) {
-	res, err := c.SearchVideosPage(ctx, keyword, page, SearchOrderDefault)
-	if err != nil {
-		return nil, err
-	}
-	return res.Tracks, nil
-}
-
 type searchVideoItem struct {
 	BVID     string `json:"bvid"`
 	AID      int64  `json:"aid"`

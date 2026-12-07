@@ -360,9 +360,10 @@ func TestDesktopAndMobileUpdateWorkflows(t *testing.T) {
 			a.dataMu.Lock()
 			a.updateModalOpen = false
 			a.dataMu.Unlock()
+			a.bumpUI()
 			tt.Frame()
 			// 滚动设置页到底部以展示软件更新卡片
-			tt.Scroll(700, 400, 0, 1200)
+			tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 1200)
 			tt.Frame()
 			savePNG(tt, filepath.Join(dir, prefix+"-desk-settings.png"))
 

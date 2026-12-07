@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/native"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/cache"
@@ -400,8 +401,8 @@ func (o *iosVideoOpener) OpenURL(rawURL string) (VideoInstance, error) {
 	return &iosVideoInstance{view: v}, nil
 }
 
-func (v *iosVideoInstance) Render(c *ui.Context) ui.Element {
-	return ui.NativeView(c, v.view).Fill()
+func (v *iosVideoInstance) Render() ui.Element {
+	return ui.NativeView(v.view).Style(style.Width(style.Fill), style.Height(style.Fill))
 }
 func (v *iosVideoInstance) Play()                  { v.view.Play() }
 func (v *iosVideoInstance) Pause()                 { v.view.Pause() }

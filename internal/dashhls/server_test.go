@@ -299,11 +299,11 @@ func TestLiveDashHLSProxy(t *testing.T) {
 	defer cancel()
 
 	client := bilibili.NewClient()
-	tracks, err := client.SearchVideos(ctx, "夜曲 周杰伦", 1)
-	if err != nil || len(tracks) == 0 {
-		t.Fatalf("SearchVideos: %v (len=%d)", err, len(tracks))
+	page, err := client.SearchVideosPage(ctx, "夜曲 周杰伦", 1, bilibili.SearchOrderDefault)
+	if err != nil || len(page.Tracks) == 0 {
+		t.Fatalf("SearchVideosPage: %v (len=%d)", err, len(page.Tracks))
 	}
-	streams, err := client.PlayURL(ctx, tracks[0].BVID, 0)
+	streams, err := client.PlayURL(ctx, page.Tracks[0].BVID, 0)
 	if err != nil {
 		t.Fatalf("PlayURL: %v", err)
 	}

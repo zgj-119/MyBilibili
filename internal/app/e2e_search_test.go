@@ -49,7 +49,7 @@ func scrollAndClick(t *testing.T, tt *ui.Tester, label string) {
 			tt.Frame()
 			return
 		}
-		tt.Scroll(195, 420, 0, -280)
+		tt.Scroll(ui.Point{X: 195, Y: 420}, 0, -280)
 		tt.Advance(50 * time.Millisecond)
 		tt.Frame()
 	}
@@ -205,7 +205,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 	}
 
 	// 2. 输入「泛式」并点击搜索按钮，验证 WBI search/type + all/v2 并发合并（UP主置顶 + 主列表 + 综合补充）
-	a.searchInput = "泛式"
+	a.searchInput.Set("泛式")
 	tt.Frame()
 	if err := tt.Click("执行搜索"); err != nil {
 		t.Fatalf("click 执行搜索: %v", err)
@@ -247,7 +247,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 	}
 
 	// 4. 滚回顶部点击「最多播放」排序，验证重拉第 1 页并按 order=click 更新列表
-	tt.Scroll(195, 420, 0, 1200)
+	tt.Scroll(ui.Point{X: 195, Y: 420}, 0, 1200)
 	tt.Advance(50 * time.Millisecond)
 	tt.Frame()
 	if err := tt.Click("最多播放"); err != nil {
@@ -272,7 +272,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 	}
 
 	// 6. 粘贴 B 站 App 分享的 b23.tv 短链文案并点搜索 -> 自动跳转视频详情页
-	a.searchInput = "【短链测试】 https://b23.tv/ShareTest1"
+	a.searchInput.Set("【短链测试】 https://b23.tv/ShareTest1")
 	tt.Frame()
 	if err := tt.Click("执行搜索"); err != nil {
 		t.Fatalf("click 执行搜索 for b23.tv: %v", err)
@@ -291,7 +291,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 		t.Fatalf("return to 搜索 tab: %v", err)
 	}
 	tt.Frame()
-	a.searchInput = "av170001"
+	a.searchInput.Set("av170001")
 	tt.Frame()
 	if err := tt.Click("执行搜索"); err != nil {
 		t.Fatalf("click 执行搜索 for av170001: %v", err)
@@ -310,7 +310,7 @@ func TestMobileSearchAndShortLinkE2E(t *testing.T) {
 		t.Fatalf("return to 搜索 tab for fallback: %v", err)
 	}
 	tt.Frame()
-	a.searchInput = "【晴天 现场】 https://b23.tv/NotAVideo"
+	a.searchInput.Set("【晴天 现场】 https://b23.tv/NotAVideo")
 	tt.Frame()
 	if err := tt.Click("执行搜索"); err != nil {
 		t.Fatalf("click 执行搜索 for fallback share text: %v", err)
@@ -366,7 +366,7 @@ func TestMobileSearchLiveE2E(t *testing.T) {
 	if err := tt.Click("搜索"); err != nil {
 		t.Fatalf("click 搜索 tab: %v", err)
 	}
-	a.searchInput = "泛式"
+	a.searchInput.Set("泛式")
 	tt.Frame()
 	if err := tt.Click("执行搜索"); err != nil {
 		t.Fatalf("click 执行搜索: %v", err)

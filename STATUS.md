@@ -84,6 +84,7 @@
     - 补齐 B 站首页个性推荐流（`wbi/index/top/feed/rcmd`，支持 `fresh_idx` 换一换与账号画像）、视频图谱相关推荐（`archive/related`，免登录即可围绕收藏/历史/歌单种子召回）及关注 UP 主视频动态（`polymer/web-dynamic/v1/feed/all`，支持 offset 翻页）。
     - 在 `internal/library` 持久化本地兴趣画像（完播/快切/收藏/加歌单/搜词自动学习 UP 主与主题词权重、显式「不感兴趣」屏蔽与近期 200 条曝光去重队列）；`internal/recommend` 实现 4 路并发召回、多因子打分、曝光冷却、UP 主不相邻/上限打散及 15%~20% 探索槽防信息茧房。
     - 首页升级为「为你推荐 / 关注更新 / 音乐热门」三频道推流，支持卡片推荐理由角标、一键「不感兴趣」、底部「换一换」与「加载更多」无限流，并补齐离线交互 E2E 与真实接口 E2E。
+  - **MyGo 1.0 Beta 响应式架构升级与代码精简**：全面从即时模式升级至 MyGo 1.0 细粒度信号架构（`ui.Signal` / `ui.Memo` / `ui.DynamicOn` / `package style` 属性与 `mygo vet` 静态检查），同步清理旧版兼容包装与重复代码（合并桌面与移动端进度条逻辑、抽离桌面统一弹窗脚手架与移动端共用垂直拖拽手势、移除旧 `SearchVideos` 冗余包装与点击防冒泡 hack），全量 `go tool mygo vet .` 与 `go test -race ./...` 零警告通过。
 
 ## 下一步候选
 

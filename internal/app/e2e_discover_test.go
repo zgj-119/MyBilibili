@@ -190,7 +190,7 @@ func TestMobileDiscoverPersonalizedFeedE2E(t *testing.T) {
 	a.dataMu.RUnlock()
 
 	// 3. 滚回顶部切到「关注更新」（未登录状态应引导登录）
-	tt.Scroll(195, 420, 0, 1400)
+	tt.Scroll(ui.Point{X: 195, Y: 420}, 0, 1400)
 	tt.Advance(50 * time.Millisecond)
 	tt.Frame()
 	if err := tt.Click("关注更新"); err != nil {
@@ -227,7 +227,7 @@ func TestMobileDiscoverPersonalizedFeedE2E(t *testing.T) {
 	}
 
 	// 4. 切换到「音乐热门」确认经典榜单仍可用
-	tt.Scroll(195, 420, 0, 1200)
+	tt.Scroll(ui.Point{X: 195, Y: 420}, 0, 1200)
 	tt.Advance(50 * time.Millisecond)
 	tt.Frame()
 	if err := tt.Click("音乐热门"); err != nil {

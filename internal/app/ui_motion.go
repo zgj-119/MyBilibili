@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,9 +22,29 @@ var (
 
 // vaulDragState 保存单个原生底部抽屉或全屏浮层的跟手拖拽与进度状态。
 type vaulDragState struct {
-	pull float32
-	held bool
-	open float32 // 0..1 当前实际可见进度，用于驱动 Vaul 背景微缩景深
+	pull *ui.Signal[float32]
+	held *ui.Signal[bool]
+	open *ui.Signal[float32] // 0..1 当前实际可见进度，用于驱动 Vaul 背景微缩景深
+}
+
+func newVaulDragState() vaulDragState {
+	return vaulDragState{
+		pull: ui.NewSignal[float32](0),
+		held: ui.NewSignal(false),
+		open: ui.NewSignal[float32](0),
+	}
+}
+
+func (v vaulDragState) reset() {
+	if v.pull != nil {
+		v.pull.Set(0)
+	}
+	if v.held != nil {
+		v.held.Set(false)
+	}
+	if v.open != nil {
+		v.open.Set(0)
+	}
 }
 
 // rubberband 实现 Apple / Vaul 风格越界橡皮筋阻尼：拖过边界后阻力递减递增，绝不生硬撕裂。
@@ -45,10 +66,10 @@ func rubberband(offset, minVal, maxVal, dim float32) float32 {
 
 // extractDominantAccent 借鉴 egoist/mygo-music 与 OuterTune 的饱和度加权 HSV 色相桶算法，
 // 精准提取封面中最具代表性的主题色，彻底避免简单 RGB 求平均导致的灰暗偏色。
-func extractDominantAccent(img image.Image) ui.Color {
+func extractDominantAccent(img image.Image) style.Color {
 	small := shrinkImageRGBA(img, 24)
 	if small == nil {
-		return ui.Hex("#36253a")
+		return style.Hex("#36253a")
 	}
 	const buckets = 18
 	var weight [buckets]float64
@@ -56,7 +77,7 @@ func extractDominantAccent(img image.Image) ui.Color {
 	var gray [3]float64
 	n := len(small.Pix) / 4
 	if n == 0 {
-		return ui.Hex("#36253a")
+		return style.Hex("#36253a")
 	}
 	for i := 0; i < len(small.Pix); i += 4 {
 		r := float64(small.Pix[i]) / 255
@@ -86,14 +107,14 @@ func extractDominantAccent(img image.Image) ui.Color {
 		}
 	}
 	if weight[best] < 1.2 {
-		return ui.RGB(
+		return style.RGB(
 			uint8(clamp01(gray[0]/float64(n))*255),
 			uint8(clamp01(gray[1]/float64(n))*255),
 			uint8(clamp01(gray[2]/float64(n))*255),
 		)
 	}
 	w := weight[best]
-	return ui.RGB(
+	return style.RGB(
 		uint8(clamp01(sum[best][0]/w)*255),
 		uint8(clamp01(sum[best][1]/w)*255),
 		uint8(clamp01(sum[best][2]/w)*255),
@@ -138,14 +159,14 @@ func blurCoverBackdrop(img image.Image) *ui.Bitmap {
 
 // backdropGradientColors 依据封面主色生成深邃统一的上下渐变色，确保在任何明亮或灰暗封面下，
 // 顶栏状态栏图标与白色控件始终保持高对比度且富有专辑色相氛围。
-func backdropGradientColors(tint ui.Color) (top, foot ui.Color) {
+func backdropGradientColors(tint style.Color) (top, foot style.Color) {
 	h, s, _ := rgbToHSV(float64(tint.R)/255, float64(tint.G)/255, float64(tint.B)/255)
 	if s > 0.12 {
 		s = min(max(s*1.22, 0.42), 0.64)
 		return hsvToColor(h, s, 0.28), hsvToColor(h, min(s*1.05, 0.68), 0.12)
 	}
 	// 无彩色（黑白灰）封面回退为高级冷炭蓝黑，避免死灰发雾
-	return ui.Hex("#20222B"), ui.Hex("#0B0B10")
+	return style.Hex("#20222B"), style.Hex("#0B0B10")
 }
 
 func shrinkImageRGBA(img image.Image, size int) *image.RGBA {
@@ -225,7 +246,7 @@ func rgbToHSV(r, g, b float64) (h, s, v float64) {
 	return h, s, v
 }
 
-func hsvToColor(h, s, v float64) ui.Color {
+func hsvToColor(h, s, v float64) style.Color {
 	c := v * s
 	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
 	m := v - c
@@ -244,7 +265,7 @@ func hsvToColor(h, s, v float64) ui.Color {
 	default:
 		r, b = c, x
 	}
-	return ui.RGB(
+	return style.RGB(
 		uint8(clamp01(r+m)*255+0.5),
 		uint8(clamp01(g+m)*255+0.5),
 		uint8(clamp01(b+m)*255+0.5),
@@ -261,19 +282,35 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-// renderFadeCover 在占位底上以 280ms 柔和淡入真实封面，避免滚动列表时图片生硬闪现。
-func renderFadeCover(c *ui.Context, el ui.Element, bmp *ui.Bitmap, iconSize float32, fallbackColor ui.Color) {
-	target := float32(0)
-	if bmp != nil {
-		target = 1
+// renderLiveCover 订阅 coverRev 仅在对应封面位图就绪时淡入，不触发外层列表/页面重建。
+func (a *App) renderLiveCover(coverURL string, iconSize float32, fallbackColor style.Color) {
+	if coverURL == "" {
+		renderFadeCover(nil, iconSize, fallbackColor)
+		return
 	}
-	alpha := el.AnimateTo("art-in", target, artFadeAnim)
-	if alpha < 0.99 {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Opacity(1 - alpha).PassThrough().Children(func() {
-			ui.Text(c, "♪").FontSize(iconSize).TextColor(fallbackColor)
+	ui.DynamicOn(func() *ui.Bitmap {
+		_ = a.coverRev.Get()
+		bmp, _ := a.getCover(coverURL)
+		return bmp
+	}, func(bmp *ui.Bitmap) {
+		renderFadeCover(bmp, iconSize, fallbackColor)
+	})
+}
+
+// renderFadeCover 在占位底上柔和淡入真实封面，避免滚动列表时图片生硬闪现。
+func renderFadeCover(bmp *ui.Bitmap, iconSize float32, fallbackColor style.Color) {
+	if bmp == nil {
+		ui.Column().Style(
+			style.Width(style.Fill), style.Height(style.Fill),
+			style.Align(style.Center), style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			ui.Text("♪").Style(style.FontSize(iconSize), style.TextColor(fallbackColor))
 		})
+		return
 	}
-	if bmp != nil && alpha > 0.01 {
-		ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Opacity(alpha).PassThrough()
-	}
+	ui.Image(bmp).Fit(ui.Cover).Style(
+		style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+		style.Enter(style.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: artFadeAnim, Opacity: true}),
+	).PassThrough(true)
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"mybilibili/internal/lyrics"
@@ -25,6 +26,7 @@ var deskSupported = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 type deskLyrics struct {
 	a       *App
 	win     *mygo.Window
+	rev     *ui.Signal[uint64]
 	shown   bool
 	hover   bool
 	passing bool
@@ -35,7 +37,10 @@ type deskLyrics struct {
 }
 
 func newDeskLyrics(a *App) *deskLyrics {
-	d := &deskLyrics{a: a}
+	d := &deskLyrics{
+		a:   a,
+		rev: ui.NewSignal[uint64](0),
+	}
 	if a.isHeadless || !deskSupported {
 		return d
 	}
@@ -80,7 +85,9 @@ func (d *deskLyrics) Close() {
 
 func (d *deskLyrics) Invalidate() {
 	if d != nil && d.win != nil && d.shown {
-		d.win.Update(func() {})
+		d.win.Update(func() {
+			d.rev.Update(incU64)
+		})
 	}
 }
 
@@ -128,6 +135,7 @@ func (d *deskLyrics) startPolling() {
 				if d.win != nil && d.shown {
 					d.win.Update(func() {
 						d.updatePointerState()
+						d.rev.Update(incU64)
 					})
 				}
 			}
@@ -173,115 +181,110 @@ func (d *deskLyrics) updatePointerState() {
 	}
 }
 
-func (d *deskLyrics) view(c *ui.Context) {
-	snap := d.a.player.Snapshot()
-	if snap.Playing {
-		c.After(120 * time.Millisecond)
-	}
+func (d *deskLyrics) view() {
+	ui.Dynamic(func() {
+		_ = d.rev.Get()
+		snap := d.a.player.Snapshot()
 
-	d.a.dataMu.RLock()
-	doc := d.a.lyricDoc
-	offset := d.a.lyricOffset
-	d.a.dataMu.RUnlock()
+		d.a.dataMu.RLock()
+		doc := d.a.lyricDoc
+		offset := d.a.lyricOffset
+		d.a.dataMu.RUnlock()
 
-	cfg := d.a.deskCfg
-	accent := paletteFor(true).Accent
-	if snap.Track != nil {
-		if _, covAccent := d.a.getCover(snap.Track.CoverURL); covAccent.A > 0 {
-			accent = covAccent.Mix(colorWhite, 0.35)
+		cfg := d.a.deskCfg
+		accent := paletteFor(true).Accent
+		if snap.Track != nil {
+			if _, covAccent := d.a.getCover(snap.Track.CoverURL); covAccent.A > 0 {
+				accent = covAccent.Mix(colorWhite, 0.35)
+			}
 		}
-	}
 
-	var mainLine, subLine string
-	if snap.Track == nil {
-		mainLine = "MyBilibili"
-		subLine = "开始听歌后，滚动歌词将悬浮显示在这里"
-	} else if doc != nil && len(doc.Lines) > 0 {
-		idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset)
-		if idx < 0 {
+		var mainLine, subLine string
+		if snap.Track == nil {
+			mainLine = "MyBilibili"
+			subLine = "开始听歌后，滚动歌词将悬浮显示在这里"
+		} else if doc != nil && len(doc.Lines) > 0 {
+			idx := lyrics.ActiveIndex(doc.Lines, snap.Position, offset)
+			if idx < 0 {
+				mainLine = snap.Track.DisplayTitle()
+				subLine = snap.Track.Artist
+			} else {
+				cur := doc.Lines[idx]
+				mainLine = cur.Text
+				if cfg.ShowTrans && cur.Trans != "" {
+					subLine = cur.Trans
+				} else if idx+1 < len(doc.Lines) {
+					subLine = doc.Lines[idx+1].Text
+				}
+			}
+		} else {
 			mainLine = snap.Track.DisplayTitle()
 			subLine = snap.Track.Artist
-		} else {
-			cur := doc.Lines[idx]
-			mainLine = cur.Text
-			if cfg.ShowTrans && cur.Trans != "" {
-				subLine = cur.Trans
-			} else if idx+1 < len(doc.Lines) {
-				subLine = doc.Lines[idx+1].Text
-			}
 		}
-	} else {
-		mainLine = snap.Track.DisplayTitle()
-		subLine = snap.Track.Artist
-	}
 
-	panelBg := ui.Color{}
-	if d.hover && !cfg.Locked {
-		panelBg = ui.RGBA(18, 18, 22, 0.72)
-	}
-
-	ui.Column(c).Fill().Radius(14).Background(panelBg).Padding(deskTopPad, 20, 12, 20).AlignItems(ui.Center).Gap(6).Children(func() {
-		// 顶部工具栏：未锁定且悬停显示完整控制条（可拖拽移动位置）；锁定且悬停仅在中央显示解锁键。
-		ui.Row(c).FillWidth().Height(deskBarH).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			if !d.hover {
-				return
-			}
-			if cfg.Locked {
-				btn := ui.ButtonBase(c.Key("desk-unlock")).Size(34, 30).Radius(15).Background(ui.RGBA(20, 20, 24, 0.85)).
-					Border(1, ui.RGBA(255, 255, 255, 0.16)).AlignItems(ui.Center).Justify(ui.Center).
-					TextColor(colorWhite).Label("解锁桌面歌词").Tooltip("点击解锁桌面歌词").Cursor(ui.CursorPointer)
-				btn.Children(func() { ui.Icon(c, iconUnlock).Size(15, 15) })
-				if btn.Clicked() {
-					d.a.SetDeskLocked(false)
-				}
-				return
-			}
-
-			ui.Row(c).Height(deskBarH).Padding(0, 10).Radius(16).Background(ui.RGBA(20, 20, 24, 0.82)).
-				Border(1, ui.RGBA(255, 255, 255, 0.14)).AlignItems(ui.Center).Gap(4).DragWindow().Children(func() {
-				if iconButton(c.Key("dk-prev"), iconPrev, 14, colorWhite, "上一首").Clicked() {
-					d.a.player.Previous()
-				}
-				if playButton(c.Key("dk-play"), snap.Playing, 15, colorWhite).Clicked() {
-					d.a.player.TogglePlayPause()
-				}
-				if iconButton(c.Key("dk-next"), iconNext, 14, colorWhite, "下一首").Clicked() {
-					d.a.player.Next()
-				}
-				ui.Box(c).Width(1).Height(14).Background(ui.RGBA(255, 255, 255, 0.16)).MarginX(4)
-				if iconButton(c.Key("dk-lrc-m"), iconBack, 13, colorWhite.Alpha(0.85), "歌词提前 0.5 秒").Clicked() {
-					d.a.AdjustLyricOffset(-0.5)
-				}
-				if iconButton(c.Key("dk-lrc-p"), iconForward, 13, colorWhite.Alpha(0.85), "歌词延后 0.5 秒").Clicked() {
-					d.a.AdjustLyricOffset(0.5)
-				}
-				if iconButton(c.Key("dk-lock"), iconLock, 14, colorWhite, "锁定穿透").Clicked() {
-					d.a.SetDeskLocked(true)
-				}
-				if iconButton(c.Key("dk-close"), iconClose, 14, colorWhite.Alpha(0.85), "关闭桌面歌词").Clicked() {
-					d.a.SetDeskEnabled(false)
-				}
-			})
-		})
-
-		// 主歌词行（粗体高亮 + 深色投影保证任意桌面壁纸上清晰可读）
-		fontSize := cfg.FontSize
-		if fontSize < 18 {
-			fontSize = 28
+		panelBg := s.Transparent
+		if d.hover && !cfg.Locked {
+			panelBg = s.RGBA(18, 18, 22, 0.72)
 		}
-		dragArea := ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Gap(4)
-		if !cfg.Locked {
-			dragArea.DragWindow()
-		}
-		dragArea.Children(func() {
-			ui.Box(c).Padding(4, 16).Radius(10).Background(ui.RGBA(0, 0, 0, 0.42)).Children(func() {
-				ui.Text(c, mainLine).FontSize(fontSize).FontWeight(800).TextColor(accent).TextAlign(ui.Center).SingleLine()
-			})
-			if subLine != "" {
-				ui.Box(c).Padding(2, 12).Radius(8).Background(ui.RGBA(0, 0, 0, 0.34)).Children(func() {
-					ui.Text(c, subLine).FontSize(max(13, fontSize*0.56)).FontWeight(600).TextColor(colorWhite.Alpha(0.9)).TextAlign(ui.Center).SingleLine()
+
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Radius(14),
+			s.Background(panelBg), s.Padding(deskTopPad, 20, 12, 20),
+			s.Align(s.Center), s.Gap(6),
+		).Children(func() {
+			// 顶部工具栏：未锁定且悬停显示完整控制条（可拖拽移动位置）；锁定且悬停仅在中央显示解锁键。
+			ui.Row().Style(s.Width(s.Fill), s.Height(deskBarH), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				if !d.hover {
+					return
+				}
+				if cfg.Locked {
+					btn := ui.ButtonBase().Key("desk-unlock").Style(
+						s.Width(34), s.Height(30), s.Radius(15),
+						s.Background(s.RGBA(20, 20, 24, 0.85)),
+						s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.TextColor(colorWhite), s.Cursor(s.CursorPointer),
+					).Label("解锁桌面歌词").Tooltip("点击解锁桌面歌词")
+					btn.Children(func() { ui.Icon(iconUnlock).Style(s.Width(15), s.Height(15)) })
+					btn.OnClick(func() { d.a.SetDeskLocked(false) })
+					return
+				}
+
+				ui.Row().Style(
+					s.Height(deskBarH), s.Padding(0, 10), s.Radius(16),
+					s.Background(s.RGBA(20, 20, 24, 0.82)),
+					s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+					s.Align(s.Center), s.Gap(4),
+				).DragWindow().Children(func() {
+					iconButton(iconPrev, 14, colorWhite, "上一首").Key("desk-prev").OnClick(func() { d.a.player.Previous() })
+					playButton(snap.Playing, 15, colorWhite).Key("desk-play").OnClick(func() { d.a.player.TogglePlayPause() })
+					iconButton(iconNext, 14, colorWhite, "下一首").Key("desk-next").OnClick(func() { d.a.player.Next() })
+					ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.16)), s.Margin(0, 4, 0, 4))
+					iconButton(iconBack, 13, colorWhite.Alpha(0.85), "歌词提前 0.5 秒").Key("desk-off-minus").OnClick(func() { d.a.AdjustLyricOffset(-0.5) })
+					iconButton(iconForward, 13, colorWhite.Alpha(0.85), "歌词延后 0.5 秒").Key("desk-off-plus").OnClick(func() { d.a.AdjustLyricOffset(0.5) })
+					iconButton(iconLock, 14, colorWhite, "锁定穿透").Key("desk-lock").OnClick(func() { d.a.SetDeskLocked(true) })
+					iconButton(iconClose, 14, colorWhite.Alpha(0.85), "关闭桌面歌词").Key("desk-close").OnClick(func() { d.a.SetDeskEnabled(false) })
 				})
+			})
+
+			fontSize := cfg.FontSize
+			if fontSize < 18 {
+				fontSize = 28
 			}
+			dragArea := ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4))
+			if !cfg.Locked {
+				dragArea.DragWindow()
+			}
+			dragArea.Children(func() {
+				ui.Box().Style(s.Padding(4, 16), s.Radius(10), s.Background(s.RGBA(0, 0, 0, 0.42))).Children(func() {
+					ui.Text(mainLine).Style(s.FontSize(fontSize), s.FontWeight(800), s.TextColor(accent), s.TextAlign(s.Center), s.SingleLine(true))
+				})
+				if subLine != "" {
+					ui.Box().Style(s.Padding(2, 12), s.Radius(8), s.Background(s.RGBA(0, 0, 0, 0.34))).Children(func() {
+						ui.Text(subLine).Style(s.FontSize(max(13, fontSize*0.56)), s.FontWeight(600), s.TextColor(colorWhite.Alpha(0.9)), s.TextAlign(s.Center), s.SingleLine(true))
+					})
+				}
+			})
 		})
 	})
 }
