@@ -3,8 +3,10 @@ package library
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +70,16 @@ type NetEaseBinding struct {
 	Artist string `json:"artist,omitempty"`
 }
 
+// TasteProfile 保存用户本地兴趣画像与推流反馈状态（UP 主亲和度、主题词兴趣、不感兴趣屏蔽、近期曝光去重）。
+type TasteProfile struct {
+	ArtistScores    map[string]float64   `json:"artist_scores,omitempty"`
+	KeywordScores   map[string]float64   `json:"keyword_scores,omitempty"`
+	DislikedBVIDs   map[string]time.Time `json:"disliked_bvids,omitempty"`
+	DislikedArtists map[string]time.Time `json:"disliked_artists,omitempty"`
+	SeenBVIDs       []string             `json:"seen_bvids,omitempty"`
+	UpdatedAt       time.Time            `json:"updated_at,omitempty"`
+}
+
 // State 是应用持久化到本地的完整状态。
 type State struct {
 	Session               bilibili.Session          `json:"session"`
@@ -96,6 +108,7 @@ type State struct {
 	MVLyricsVisible      bool                 `json:"mv_lyrics_visible"`  // MV 界面默认关闭叠加歌词
 	AutoCheckUpdate      *bool                `json:"auto_check_update,omitempty"`
 	IgnoredUpdateVersion string               `json:"ignored_update_version,omitempty"`
+	Taste                TasteProfile         `json:"taste,omitempty"`
 	WebDAV               WebDAVConfig         `json:"webdav"`
 }
 
@@ -195,6 +208,18 @@ func (s *Store) ensureMapsLocked() {
 	}
 	if s.state.NetEaseBindingUpdated == nil {
 		s.state.NetEaseBindingUpdated = make(map[string]time.Time)
+	}
+	if s.state.Taste.ArtistScores == nil {
+		s.state.Taste.ArtistScores = make(map[string]float64)
+	}
+	if s.state.Taste.KeywordScores == nil {
+		s.state.Taste.KeywordScores = make(map[string]float64)
+	}
+	if s.state.Taste.DislikedBVIDs == nil {
+		s.state.Taste.DislikedBVIDs = make(map[string]time.Time)
+	}
+	if s.state.Taste.DislikedArtists == nil {
+		s.state.Taste.DislikedArtists = make(map[string]time.Time)
 	}
 	for i := range s.state.Playlists {
 		if s.state.Playlists[i].TrackAdded == nil {
@@ -322,6 +347,16 @@ func (s *Store) ToggleFavorite(track bilibili.Track) (bool, error) {
 		s.state.FavoriteUpdated[key] = now
 		delete(s.state.FavoriteRemoved, key)
 		liked = true
+	}
+	if aKey := normalizeTasteKey(track.Artist); aKey != "" {
+		delta := -1.5
+		if liked {
+			delta = 4.0
+			delete(s.state.Taste.DislikedArtists, aKey)
+		}
+		s.state.Taste.ArtistScores[aKey] = clampTasteScore(s.state.Taste.ArtistScores[aKey]+delta, -10, 30)
+		pruneScoreMap(s.state.Taste.ArtistScores, 150)
+		s.state.Taste.UpdatedAt = now
 	}
 	s.state.LibraryUpdatedAt = now
 	err := s.saveLocked()
@@ -526,6 +561,12 @@ func (s *Store) AddTrackToPlaylist(playlistID string, track bilibili.Track) erro
 			}
 			s.state.Playlists[i].UpdatedAt = now
 			s.state.LibraryUpdatedAt = now
+			if aKey := normalizeTasteKey(track.Artist); aKey != "" {
+				s.state.Taste.ArtistScores[aKey] = clampTasteScore(s.state.Taste.ArtistScores[aKey]+3.0, -10, 30)
+				delete(s.state.Taste.DislikedArtists, aKey)
+				pruneScoreMap(s.state.Taste.ArtistScores, 150)
+				s.state.Taste.UpdatedAt = now
+			}
 			changed = true
 		}
 		break
@@ -818,4 +859,217 @@ func (s *Store) SetNetEaseBinding(trackKey string, binding NetEaseBinding) error
 		s.notifyLibraryChanged()
 	}
 	return err
+}
+
+func normalizeTasteKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func clampTasteScore(v, minV, maxV float64) float64 {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func pruneScoreMap(m map[string]float64, limit int) {
+	if len(m) <= limit {
+		return
+	}
+	type kv struct {
+		k string
+		w float64
+	}
+	items := make([]kv, 0, len(m))
+	for k, v := range m {
+		items = append(items, kv{k: k, w: math.Abs(v)})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].w != items[j].w {
+			return items[i].w > items[j].w
+		}
+		return items[i].k < items[j].k
+	})
+	for i := limit; i < len(items); i++ {
+		delete(m, items[i].k)
+	}
+}
+
+func pruneTimeMap(m map[string]time.Time, limit int) {
+	if len(m) <= limit {
+		return
+	}
+	type kv struct {
+		k string
+		t time.Time
+	}
+	items := make([]kv, 0, len(m))
+	for k, t := range m {
+		items = append(items, kv{k: k, t: t})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].t.Equal(items[j].t) {
+			return items[i].t.After(items[j].t)
+		}
+		return items[i].k < items[j].k
+	})
+	for i := limit; i < len(items); i++ {
+		delete(m, items[i].k)
+	}
+}
+
+// TasteProfile 返回本地用户兴趣画像的深拷贝快照，供推荐引擎无锁计算。
+func (s *Store) TasteProfile() TasteProfile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := TasteProfile{
+		ArtistScores:    make(map[string]float64, len(s.state.Taste.ArtistScores)),
+		KeywordScores:   make(map[string]float64, len(s.state.Taste.KeywordScores)),
+		DislikedBVIDs:   make(map[string]time.Time, len(s.state.Taste.DislikedBVIDs)),
+		DislikedArtists: make(map[string]time.Time, len(s.state.Taste.DislikedArtists)),
+		SeenBVIDs:       append([]string(nil), s.state.Taste.SeenBVIDs...),
+		UpdatedAt:       s.state.Taste.UpdatedAt,
+	}
+	for k, v := range s.state.Taste.ArtistScores {
+		out.ArtistScores[k] = v
+	}
+	for k, v := range s.state.Taste.KeywordScores {
+		out.KeywordScores[k] = v
+	}
+	for k, v := range s.state.Taste.DislikedBVIDs {
+		out.DislikedBVIDs[k] = v
+	}
+	for k, v := range s.state.Taste.DislikedArtists {
+		out.DislikedArtists[k] = v
+	}
+	return out
+}
+
+// RecordTasteSignal 根据用户行为（完播/收藏/加歌单/搜词/快切）实时更新本地兴趣权重。
+func (s *Store) RecordTasteSignal(artist string, tokens []string, delta float64) error {
+	if delta == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureMapsLocked()
+
+	changed := false
+	if aKey := normalizeTasteKey(artist); aKey != "" {
+		next := clampTasteScore(s.state.Taste.ArtistScores[aKey]+delta, -10, 30)
+		s.state.Taste.ArtistScores[aKey] = next
+		if delta > 0 && next > -1 {
+			delete(s.state.Taste.DislikedArtists, aKey)
+		}
+		changed = true
+	}
+	tokDelta := delta * 0.65
+	seenTok := make(map[string]struct{}, len(tokens))
+	for _, raw := range tokens {
+		tok := normalizeTasteKey(raw)
+		if tok == "" {
+			continue
+		}
+		if _, dup := seenTok[tok]; dup {
+			continue
+		}
+		seenTok[tok] = struct{}{}
+		s.state.Taste.KeywordScores[tok] = clampTasteScore(s.state.Taste.KeywordScores[tok]+tokDelta, -6, 20)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	pruneScoreMap(s.state.Taste.ArtistScores, 150)
+	pruneScoreMap(s.state.Taste.KeywordScores, 180)
+	s.state.Taste.UpdatedAt = time.Now().UTC()
+	return s.saveLocked()
+}
+
+// MarkNotInterested 记录用户对推荐条目的显式「不感兴趣」负反馈，永久屏蔽该视频并降低对应 UP 主与主题权重。
+func (s *Store) MarkNotInterested(track bilibili.Track, tokens []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureMapsLocked()
+
+	now := time.Now().UTC()
+	if bv := strings.TrimSpace(track.BVID); bv != "" {
+		s.state.Taste.DislikedBVIDs[bv] = now
+		pruneTimeMap(s.state.Taste.DislikedBVIDs, 500)
+	}
+	if aKey := normalizeTasteKey(track.Artist); aKey != "" {
+		next := clampTasteScore(s.state.Taste.ArtistScores[aKey]-3.5, -10, 30)
+		s.state.Taste.ArtistScores[aKey] = next
+		if next <= -2.5 {
+			s.state.Taste.DislikedArtists[aKey] = now
+			pruneTimeMap(s.state.Taste.DislikedArtists, 200)
+		}
+	}
+	for _, raw := range tokens {
+		if tok := normalizeTasteKey(raw); tok != "" {
+			s.state.Taste.KeywordScores[tok] = clampTasteScore(s.state.Taste.KeywordScores[tok]-1.0, -6, 20)
+		}
+	}
+	pruneScoreMap(s.state.Taste.ArtistScores, 150)
+	pruneScoreMap(s.state.Taste.KeywordScores, 180)
+	s.state.Taste.UpdatedAt = now
+	return s.saveLocked()
+}
+
+// RecordFeedImpressions 记录已向用户展示过的推荐 BVID（保留最近 200 条环形队列），用于跨刷新/跨重启防重复曝光。
+func (s *Store) RecordFeedImpressions(bvids []string) error {
+	if len(bvids) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureMapsLocked()
+
+	const maxSeen = 200
+	existing := make(map[string]struct{}, len(s.state.Taste.SeenBVIDs)+len(bvids))
+	out := make([]string, 0, len(s.state.Taste.SeenBVIDs)+len(bvids))
+	for _, bv := range s.state.Taste.SeenBVIDs {
+		if bv == "" {
+			continue
+		}
+		if _, ok := existing[bv]; ok {
+			continue
+		}
+		existing[bv] = struct{}{}
+		out = append(out, bv)
+	}
+	for _, bv := range bvids {
+		bv = strings.TrimSpace(bv)
+		if bv == "" {
+			continue
+		}
+		if _, ok := existing[bv]; ok {
+			continue
+		}
+		existing[bv] = struct{}{}
+		out = append(out, bv)
+	}
+	if len(out) > maxSeen {
+		out = out[len(out)-maxSeen:]
+	}
+	s.state.Taste.SeenBVIDs = out
+	s.state.Taste.UpdatedAt = time.Now().UTC()
+	return s.saveLocked()
+}
+
+// ResetTasteProfile 清空本地兴趣权重、不感兴趣记录与曝光历史。
+func (s *Store) ResetTasteProfile() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Taste = TasteProfile{
+		ArtistScores:    make(map[string]float64),
+		KeywordScores:   make(map[string]float64),
+		DislikedBVIDs:   make(map[string]time.Time),
+		DislikedArtists: make(map[string]time.Time),
+	}
+	return s.saveLocked()
 }

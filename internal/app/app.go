@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -25,12 +26,22 @@ import (
 	"mybilibili/internal/library"
 	"mybilibili/internal/lyrics"
 	"mybilibili/internal/player"
+	"mybilibili/internal/recommend"
 	"mybilibili/internal/updater"
 	"mybilibili/internal/webdav"
 )
 
 // PageID 标识侧边栏与主内容区的当前视图。
 type PageID string
+
+// DiscoverTab 表示首页「发现音乐」的推流频道标签。
+type DiscoverTab int
+
+const (
+	DiscoverForYou    DiscoverTab = iota // 为你推荐（多路个性化推流）
+	DiscoverFollowing                    // 关注更新（关注 UP 主视频动态）
+	DiscoverTrending                     // 音乐热门（B 站音乐榜）
+)
 
 const (
 	PageDiscover    PageID = "discover"
@@ -60,6 +71,7 @@ type App struct {
 	store       *library.Store
 	lyrics      *lyrics.Fetcher
 	commentsSvc *comments.Service
+	recommender *recommend.Engine
 	desk        *deskLyrics
 	// trayPlayer 是迷你播控浮层使用的播放器能力（运行时即 player），便于无头测试注入假实现。
 	trayPlayer trayPlayer
@@ -132,11 +144,19 @@ type App struct {
 	mvLastPointerMove time.Time
 
 	// 异步数据状态（由 dataMu 保护）
-	dataMu           sync.RWMutex
-	discoverTracks   []bilibili.Track
-	discoverLoading  bool
-	discoverErr      string
-	searchResults     []bilibili.Track
+	dataMu                  sync.RWMutex
+	discoverTab             DiscoverTab
+	discoverTracks          []bilibili.Track
+	discoverSeq             uint64
+	discoverLoading         bool
+	discoverLoadingMore     bool
+	discoverHasMore         bool
+	discoverPersonalized    bool
+	discoverFollowingOffset string
+	discoverErr             string
+	lastTasteTrack          *bilibili.Track
+	lastTasteAt             time.Time
+	searchResults           []bilibili.Track
 	searchKeyword     string
 	searchOrder       bilibili.SearchOrder
 	searchPage        int
@@ -299,6 +319,7 @@ func New(opts Options) (*App, error) {
 		store:             store,
 		lyrics:            lyrics.NewFetcher(bili),
 		commentsSvc:       comments.NewService(bili),
+		recommender:       recommend.NewEngine(bili),
 		commentSource:     comments.SourceNetEase,
 		commentSort:       comments.SortHot,
 		commentExpanded:   make(map[string]bool),
@@ -899,31 +920,248 @@ func (a *App) bootstrapAsync() {
 	}
 }
 
-// LoadDiscover 加载发现页的 B 站音乐区热门内容。
+type discoverTabOption struct {
+	tab   DiscoverTab
+	label string
+}
+
+var discoverTabOptions = []discoverTabOption{
+	{tab: DiscoverForYou, label: "为你推荐"},
+	{tab: DiscoverFollowing, label: "关注更新"},
+	{tab: DiscoverTrending, label: "音乐热门"},
+}
+
+// SetDiscoverTab 切换首页推流频道（为你推荐 / 关注更新 / 音乐热门）并拉取对应内容。
+func (a *App) SetDiscoverTab(tab DiscoverTab) {
+	a.dataMu.Lock()
+	changed := a.discoverTab != tab
+	a.discoverTab = tab
+	if changed {
+		a.discoverSeq++
+		a.discoverTracks = nil
+		a.discoverHasMore = false
+		a.discoverLoading = false
+		a.discoverLoadingMore = false
+		a.discoverFollowingOffset = ""
+		a.discoverErr = ""
+	}
+	a.dataMu.Unlock()
+	a.invalidate()
+	if changed {
+		go a.LoadDiscover()
+	}
+}
+
+func (a *App) buildRecommendRequest(exclude map[string]struct{}) recommend.FeedRequest {
+	return recommend.FeedRequest{
+		Favorites:     a.store.Favorites(),
+		History:       a.store.History(),
+		Playlists:     a.store.Playlists(),
+		SearchHistory: a.store.SearchHistory(),
+		Taste:         a.store.TasteProfile(),
+		ExcludeBVIDs:  exclude,
+		BatchSize:     18,
+	}
+}
+
+// LoadDiscover 加载/刷新当前首页推流频道（默认「为你推荐」个性化多路推流）。
 func (a *App) LoadDiscover() {
 	a.dataMu.Lock()
-	if a.discoverLoading {
-		a.dataMu.Unlock()
-		return
-	}
+	tab := a.discoverTab
+	a.discoverSeq++
+	seq := a.discoverSeq
 	a.discoverLoading = true
+	a.discoverLoadingMore = false
+	a.discoverFollowingOffset = ""
 	a.discoverErr = ""
 	a.dataMu.Unlock()
 	a.invalidate()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	tracks, err := a.bili.MusicRanking(ctx)
 
-	a.dataMu.Lock()
-	a.discoverLoading = false
-	if err != nil {
-		a.discoverErr = fmt.Sprintf("加载音乐推荐失败：%v", err)
-	} else {
-		a.discoverTracks = tracks
+	switch tab {
+	case DiscoverFollowing:
+		page, err := a.bili.FollowingFeed(ctx, "")
+		a.dataMu.Lock()
+		if a.discoverSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.discoverLoading = false
+		if err != nil {
+			if errors.Is(err, bilibili.ErrNotLoggedIn) {
+				a.discoverTracks = nil
+				a.discoverHasMore = false
+				a.discoverErr = ""
+			} else {
+				a.discoverErr = fmt.Sprintf("加载关注动态失败：%v", err)
+			}
+		} else {
+			a.discoverTracks = page.Tracks
+			a.discoverFollowingOffset = page.Offset
+			a.discoverHasMore = page.HasMore
+		}
+		a.dataMu.Unlock()
+		a.invalidate()
+
+	case DiscoverTrending:
+		tracks, err := a.bili.MusicRanking(ctx)
+		a.dataMu.Lock()
+		if a.discoverSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.discoverLoading = false
+		if err != nil {
+			a.discoverErr = fmt.Sprintf("加载音乐榜单失败：%v", err)
+		} else {
+			a.discoverTracks = tracks
+			a.discoverHasMore = false
+		}
+		a.dataMu.Unlock()
+		a.invalidate()
+
+	default: // DiscoverForYou
+		batch, err := a.recommender.BuildForYou(ctx, a.buildRecommendRequest(nil))
+		a.dataMu.Lock()
+		if a.discoverSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.discoverLoading = false
+		if err != nil {
+			a.discoverErr = fmt.Sprintf("加载个性化推荐失败：%v", err)
+		} else {
+			a.discoverTracks = batch.Tracks
+			a.discoverHasMore = batch.HasMore
+			a.discoverPersonalized = batch.Personalized
+		}
+		a.dataMu.Unlock()
+		a.invalidate()
+
+		if err == nil && len(batch.Tracks) > 0 {
+			bvids := make([]string, 0, len(batch.Tracks))
+			for _, tr := range batch.Tracks {
+				if tr.BVID != "" {
+					bvids = append(bvids, tr.BVID)
+				}
+			}
+			_ = a.store.RecordFeedImpressions(bvids)
+		}
 	}
+}
+
+// LoadMoreDiscover 为当前推流频道追加下一页不重复内容（支持「为你推荐」无限刷与「关注更新」翻页）。
+func (a *App) LoadMoreDiscover() {
+	a.dataMu.Lock()
+	if a.discoverLoading || a.discoverLoadingMore || !a.discoverHasMore {
+		a.dataMu.Unlock()
+		return
+	}
+	tab := a.discoverTab
+	seq := a.discoverSeq
+	offset := a.discoverFollowingOffset
+	exclude := make(map[string]struct{}, len(a.discoverTracks))
+	for _, tr := range a.discoverTracks {
+		if tr.BVID != "" {
+			exclude[tr.BVID] = struct{}{}
+		}
+	}
+	a.discoverLoadingMore = true
 	a.dataMu.Unlock()
 	a.invalidate()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		var (
+			nextTracks []bilibili.Track
+			nextOffset string
+			hasMore    bool
+			err        error
+		)
+		switch tab {
+		case DiscoverFollowing:
+			page, e := a.bili.FollowingFeed(ctx, offset)
+			nextTracks, nextOffset, hasMore, err = page.Tracks, page.Offset, page.HasMore, e
+		case DiscoverForYou:
+			batch, e := a.recommender.BuildForYou(ctx, a.buildRecommendRequest(exclude))
+			nextTracks, hasMore, err = batch.Tracks, batch.HasMore, e
+		default:
+			a.dataMu.Lock()
+			if a.discoverSeq == seq {
+				a.discoverLoadingMore = false
+				a.discoverHasMore = false
+			}
+			a.dataMu.Unlock()
+			a.invalidate()
+			return
+		}
+
+		a.dataMu.Lock()
+		if a.discoverSeq != seq {
+			a.dataMu.Unlock()
+			return
+		}
+		a.discoverLoadingMore = false
+		if err != nil {
+			a.dataMu.Unlock()
+			a.showToast(fmt.Sprintf("加载更多推荐失败：%v", err))
+			a.invalidate()
+			return
+		}
+		seen := make(map[string]struct{}, len(a.discoverTracks))
+		for _, tr := range a.discoverTracks {
+			seen[tr.BVID] = struct{}{}
+		}
+		added := make([]bilibili.Track, 0, len(nextTracks))
+		addedBVs := make([]string, 0, len(nextTracks))
+		for _, tr := range nextTracks {
+			if tr.BVID == "" {
+				continue
+			}
+			if _, dup := seen[tr.BVID]; dup {
+				continue
+			}
+			seen[tr.BVID] = struct{}{}
+			added = append(added, tr)
+			addedBVs = append(addedBVs, tr.BVID)
+		}
+		a.discoverTracks = append(a.discoverTracks, added...)
+		if tab == DiscoverFollowing {
+			a.discoverFollowingOffset = nextOffset
+		}
+		a.discoverHasMore = hasMore && len(added) > 0
+		a.dataMu.Unlock()
+		a.invalidate()
+
+		if tab == DiscoverForYou && len(addedBVs) > 0 {
+			_ = a.store.RecordFeedImpressions(addedBVs)
+		}
+	}()
+}
+
+// DislikeDiscoverTrack 处理用户对推荐卡片的「不感兴趣」显式负反馈：立即从列表移除并持久降低同类权重。
+func (a *App) DislikeDiscoverTrack(track bilibili.Track) {
+	if track.BVID == "" {
+		return
+	}
+	a.dataMu.Lock()
+	filtered := make([]bilibili.Track, 0, len(a.discoverTracks))
+	for _, tr := range a.discoverTracks {
+		if tr.BVID == track.BVID {
+			continue
+		}
+		filtered = append(filtered, tr)
+	}
+	a.discoverTracks = filtered
+	a.dataMu.Unlock()
+	a.invalidate()
+
+	_ = a.store.MarkNotInterested(track, recommend.ExtractTokens(track.Title, track.Artist))
+	a.showToast("已减少此类推荐")
 }
 
 type searchOrderOption struct {
@@ -1076,6 +1314,7 @@ func (a *App) runSearchQuery(keyword string, order bilibili.SearchOrder) {
 		return
 	}
 	_ = a.store.RecordSearchHistory(keyword)
+	_ = a.store.RecordTasteSignal("", recommend.ExtractTokens(keyword, keyword), 1.5)
 
 	a.searchInput = keyword
 	a.page = PageSearch
@@ -1309,10 +1548,12 @@ func (a *App) RefreshAccount() {
 	toView, _ := a.bili.ToView(ctx)
 
 	a.dataMu.Lock()
+	wasLoggedOut := a.user == nil
 	a.user = &info
 	a.biliFolders = folders
 	a.biliCollected = collected
 	a.toViewTracks = toView
+	discTab := a.discoverTab
 	firstID := int64(0)
 	firstName := ""
 	if len(folders) > 0 && a.activeFolderID == 0 {
@@ -1322,6 +1563,9 @@ func (a *App) RefreshAccount() {
 	a.dataMu.Unlock()
 	a.invalidate()
 
+	if wasLoggedOut && (discTab == DiscoverForYou || discTab == DiscoverFollowing) {
+		go a.LoadDiscover()
+	}
 	if firstID > 0 {
 		a.LoadBiliFolder(firstID, firstName, false, true)
 	}
@@ -1557,6 +1801,27 @@ func (a *App) Logout() {
 
 func (a *App) onTrackStarted(track bilibili.Track) {
 	_ = a.store.RecordHistory(track)
+
+	// 根据听歌停留时长自动学习正向/跳过偏好信号，持续进化首页「为你推荐」流。
+	now := time.Now()
+	a.dataMu.Lock()
+	prev := a.lastTasteTrack
+	prevAt := a.lastTasteAt
+	cp := track
+	a.lastTasteTrack = &cp
+	a.lastTasteAt = now
+	a.dataMu.Unlock()
+
+	if prev != nil && prev.BVID != "" && prev.BVID != track.BVID {
+		elapsed := now.Sub(prevAt)
+		if elapsed >= 25*time.Second {
+			_ = a.store.RecordTasteSignal(prev.Artist, recommend.ExtractTokens(prev.Title, prev.Artist), 2.0)
+		} else if elapsed > time.Second && elapsed < 10*time.Second {
+			_ = a.store.RecordTasteSignal(prev.Artist, recommend.ExtractTokens(prev.Title, prev.Artist), -0.6)
+		}
+	}
+	_ = a.store.RecordTasteSignal(track.Artist, recommend.ExtractTokens(track.Title, track.Artist), 1.0)
+
 	a.loadLyricsForTrack(track)
 	a.scheduleCommentsForTrack(track)
 	if track.CoverURL != "" {

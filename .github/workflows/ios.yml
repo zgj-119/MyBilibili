@@ -13,6 +13,8 @@ on:
       - "internal/app/**"
       - "internal/updater/**"
       - "internal/bilibili/**"
+      - "internal/library/**"
+      - "internal/recommend/**"
       - "scripts/build-ios-unsigned.sh"
       - ".github/workflows/ios.yml"
   pull_request:
@@ -25,6 +27,8 @@ on:
       - "internal/app/**"
       - "internal/updater/**"
       - "internal/bilibili/**"
+      - "internal/library/**"
+      - "internal/recommend/**"
       - "scripts/build-ios-unsigned.sh"
       - ".github/workflows/ios.yml"
 
@@ -58,7 +62,7 @@ jobs:
         run: |
           go tool mygo native check internal/iosmedia
           go vet ./...
-          go test -race -count=1 ./internal/dashhls ./internal/player ./internal/updater ./internal/bilibili ./internal/app
+          go test -race -count=1 ./internal/dashhls ./internal/player ./internal/updater ./internal/bilibili ./internal/library ./internal/recommend ./internal/app
           go test -race -count=1 -run TestMobile .
 
       - name: Build iOS Simulator app via MyGo

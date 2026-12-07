@@ -80,6 +80,10 @@
   - 桌面端解码器收敛至 `!android && !ios` 构建标签（iOS 包体不再链接 `tphakala/go-aac`）；开启 iOS HE-AAC 硬件解码兜底；接入 `mygo.App.OnMemoryWarning` 在系统内存紧张时自动释放非当前封面与评论头像缓存；更新 `mygo.json` 补齐 `backgroundModes: ["audio"]`、`launchScreen` 与 `NSAppTransportSecurity.NSAllowsLocalNetworking: true`；补齐 iOS 更新包 `.ipa` 识别与移动端下载按钮文案。
   - 新增 `scripts/build-ios-unsigned.sh` 与 `.github/workflows/ios.yml`（并在 `release.yml` 接入 iOS 矩阵），支持在 macOS / GitHub Actions 上直接产出可侧载的未签名 arm64 IPA（兼容 AltStore / SideStore / Sideloadly / Impactor / TrollStore）及配置证书后的正式签名 IPA；已在 GitHub Actions `macos-latest` 跑通模拟器构建、iOS Simulator 实机拉起冒烟 E2E、arm64 IPA 打包校验，并在实体 iPhone（iOS 26.6）通过 Impactor 侧载成功运行。
   - 搜索体验与短链直达升级（桌面端 + 移动端同步）：`internal/bilibili` 升级为官网同款 WBI 搜索（每页 36 条，第 1 页综合排序并发合并 `search/all/v2` 的匹配 UP 主最新投稿与额外视频召回），支持 5 维排序（综合 / 最多播放 / 最新发布 / 最多收藏 / 最多弹幕）、无重复翻页（最多 50 页）以及 `b23.tv` / `bili2233.cn` 分享短链与 `av` 号自动解析直达；补齐移动端搜索与短链端到端交互 E2E（离线 mock + `MYBILI_LIVE=1` 真接口实测），并修复异步链接跳转时的主线程状态更新竞态。
+  - 首页千人千面个性化推流引擎（`internal/recommend` + `internal/bilibili` + `internal/library` + 桌面端/移动端发现页）：
+    - 补齐 B 站首页个性推荐流（`wbi/index/top/feed/rcmd`，支持 `fresh_idx` 换一换与账号画像）、视频图谱相关推荐（`archive/related`，免登录即可围绕收藏/历史/歌单种子召回）及关注 UP 主视频动态（`polymer/web-dynamic/v1/feed/all`，支持 offset 翻页）。
+    - 在 `internal/library` 持久化本地兴趣画像（完播/快切/收藏/加歌单/搜词自动学习 UP 主与主题词权重、显式「不感兴趣」屏蔽与近期 200 条曝光去重队列）；`internal/recommend` 实现 4 路并发召回、多因子打分、曝光冷却、UP 主不相邻/上限打散及 15%~20% 探索槽防信息茧房。
+    - 首页升级为「为你推荐 / 关注更新 / 音乐热门」三频道推流，支持卡片推荐理由角标、一键「不感兴趣」、底部「换一换」与「加载更多」无限流，并补齐离线交互 E2E 与真实接口 E2E。
 
 ## 下一步候选
 

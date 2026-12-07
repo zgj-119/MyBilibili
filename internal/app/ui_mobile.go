@@ -551,20 +551,39 @@ func (a *App) renderMobileMainContent(c *ui.Context, mp mobilePalette, snap play
 
 func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap player.Snapshot, padH float32) {
 	a.dataMu.RLock()
+	tab := a.discoverTab
 	tracks := append([]bilibili.Track(nil), a.discoverTracks...)
 	loading := a.discoverLoading
+	loadingMore := a.discoverLoadingMore
+	hasMore := a.discoverHasMore
+	personalized := a.discoverPersonalized
 	errMsg := a.discoverErr
 	user := a.user
 	a.dataMu.RUnlock()
 
+	subtitle := "听几首歌或点收藏，首页将越用越懂你"
+	subColor := mp.TextSub
+	switch tab {
+	case DiscoverForYou:
+		if personalized {
+			subtitle = "根据你的听歌、收藏与 B 站画像实时推荐"
+			subColor = mp.Accent
+		}
+	case DiscoverFollowing:
+		if user != nil {
+			subtitle = "已关注 UP 主的最新投稿 · " + user.Name
+			subColor = mp.Accent
+		} else {
+			subtitle = "登录 B 站查看你关注的 UP 主动态"
+		}
+	case DiscoverTrending:
+		subtitle = "B 站音乐区全站热门榜单"
+	}
+
 	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, "发现音乐").FontSize(24).FontWeight(800).LetterSpacing(-0.4).TextColor(mp.Text)
-			if user != nil {
-				ui.Text(c, "已登录 · "+user.Name).FontSize(12).TextColor(mp.Accent).SingleLine()
-			} else {
-				ui.Text(c, "B 站音乐热门榜单与精选").FontSize(12).TextColor(mp.TextSub).SingleLine()
-			}
+			ui.Text(c, subtitle).FontSize(12).TextColor(subColor).SingleLine()
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if len(tracks) > 0 {
@@ -576,6 +595,15 @@ func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap pla
 				go a.LoadDiscover()
 			}
 		})
+	})
+
+	// 首页推流频道切换条：为你推荐（个性化流）/ 关注更新 / 音乐热门
+	ui.ScrollHorizontal(c.Key("mob-disc-tabs")).FillWidth().Gap(8).Children(func() {
+		for _, opt := range discoverTabOptions {
+			if mobChip(c.Key(fmt.Sprintf("mob-dtab-%d", opt.tab)), opt.label, tab == opt.tab, mp).Clicked() {
+				a.SetDiscoverTab(opt.tab)
+			}
+		}
 	})
 
 	// 单层无框圆角胶囊直达栏：告别双层边框套框
@@ -603,12 +631,34 @@ func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap pla
 		}
 	})
 
+	if tab == DiscoverFollowing && user == nil && !loading && len(tracks) == 0 {
+		mobEmptyState(c, iconUser, "登录后查看关注更新", "同步你关注的 B 站 UP 主最新视频投稿", "登录 B 站", "mob-disc-login", func() {
+			a.OpenLoginModal()
+		}, mp)
+		return
+	}
+
 	if loading && len(tracks) == 0 {
-		mobEmptyState(c, iconRefresh, "正在加载热门音乐", "马上为你呈现 B 站音乐区精选榜单…", "", "", nil, mp)
+		loadTitle := "正在为你生成个性推荐"
+		loadSub := "结合你的收听偏好与 B 站动态实时计算…"
+		if tab == DiscoverFollowing {
+			loadTitle = "正在加载关注更新"
+			loadSub = "拉取你关注的 UP 主最新视频投稿…"
+		} else if tab == DiscoverTrending {
+			loadTitle = "正在加载热门音乐"
+			loadSub = "马上为你呈现 B 站音乐区精选榜单…"
+		}
+		mobEmptyState(c, iconRefresh, loadTitle, loadSub, "", "", nil, mp)
 		return
 	}
 	if errMsg != "" && len(tracks) == 0 {
 		mobEmptyState(c, iconRefresh, "加载失败", errMsg, "重试", "mob-disc-retry", func() {
+			go a.LoadDiscover()
+		}, mp)
+		return
+	}
+	if len(tracks) == 0 {
+		mobEmptyState(c, iconRefresh, "暂无可展示内容", "点击刷新试试获取新一轮推荐", "换一换", "mob-disc-empty-refresh", func() {
 			go a.LoadDiscover()
 		}, mp)
 		return
@@ -628,14 +678,38 @@ func (a *App) renderMobileDiscoverPage(c *ui.Context, mp mobilePalette, snap pla
 
 	ui.Grid(c).FillWidth().Columns(cols).Gap(gap).Children(func() {
 		for i, tr := range tracks {
-			a.renderMobileTrackCard(c, mp, snap, tr, tracks, i, coverH)
+			a.renderMobileTrackCard(c, mp, snap, tr, tracks, i, coverH, tab == DiscoverForYou)
 		}
 	})
+
+	if tab == DiscoverForYou || (tab == DiscoverFollowing && hasMore) {
+		ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(10).PaddingTop(8).Children(func() {
+			if tab == DiscoverForYou {
+				swapLbl := "换一换"
+				if loading {
+					swapLbl = "正在换一批…"
+				}
+				if mobActionPill(c.Key("mob-disc-swap"), iconRefresh, swapLbl, mp.SurfaceRaised, mp.Text, 36).Clicked() {
+					go a.LoadDiscover()
+				}
+			}
+			if hasMore {
+				moreLbl := "加载更多"
+				if loadingMore {
+					moreLbl = "正在加载…"
+				}
+				if mobActionPill(c.Key("mob-disc-more"), nil, moreLbl, mp.AccentSoft, mp.Accent, 36).Clicked() {
+					a.LoadMoreDiscover()
+				}
+			}
+		})
+	}
 }
 
-func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int, coverH float32) {
+func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int, coverH float32, allowDislike bool) {
 	isCurrent := isCurrentTrack(snap.Track, tr)
 	bmp, _ := a.getCover(tr.CoverURL)
+	actionClicked := false
 
 	card := ui.Column(c.Key(fmt.Sprintf("mcard-%d-%s", idx, tr.Key()))).
 		FillWidth().MinWidth(0).Clip().Cursor(ui.CursorPointer).
@@ -654,13 +728,33 @@ func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player
 		cov.Children(func() {
 			renderFadeCover(c, cov, bmp, 26, mp.TextMuted)
 
-			// 正在播放状态：左上角小胶囊指示，告别报错感红框
+			// 左上角：正在播放态优先；否则在个性化/关注流展示紧凑推荐理由角标
 			if isCurrent {
 				ui.Row(c).Absolute().Left(6).Top(6).Padding(2, 7).Radius(999).
 					Background(mp.Accent).AlignItems(ui.Center).Gap(3).Children(func() {
 					ui.Icon(c, iconPlay).Size(9, 9).TextColor(colorWhite)
 					ui.Text(c, "播放中").FontSize(9.5).FontWeight(700).TextColor(colorWhite).NoWrap()
 				})
+			} else if src := strings.TrimSpace(tr.Source); src != "" && src != "音乐热门" {
+				ui.Box(c).Absolute().Left(6).Top(6).Padding(2, 6).Radius(6).Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
+					ui.Text(c, src).FontSize(9.5).FontWeight(600).TextColor(colorWhite).SingleLine().MaxWidth(104)
+				})
+			}
+
+			// 右上角：「为你推荐」专属不感兴趣按钮，一键移除并降低同类权重
+			if allowDislike {
+				dis := ui.ButtonBase(c.Key(fmt.Sprintf("mcard-dis-%d-%s", idx, tr.Key()))).
+					Absolute().Right(6).Top(6).Size(22, 22).Radius(11).
+					Background(ui.RGBA(0, 0, 0, 0.56)).
+					AlignItems(ui.Center).Justify(ui.Center).
+					FocusRing(false).Label("不感兴趣 " + tr.DisplayTitle()).Cursor(ui.CursorPointer)
+				dis.Children(func() {
+					ui.Icon(c, iconClose).Size(10, 10).TextColor(colorWhite)
+				})
+				if dis.Clicked() {
+					actionClicked = true
+					a.DislikeDiscoverTrack(tr)
+				}
 			}
 
 			// 右下角紧凑半透明时长 / 分 P 角标（左右留白对称，容纳 H:MM:SS 长时长不贴边）
@@ -683,7 +777,7 @@ func (a *App) renderMobileTrackCard(c *ui.Context, mp mobilePalette, snap player
 			ui.Text(c, tr.Artist).FontSize(11.5).TextColor(mp.TextSub).SingleLine()
 		})
 	})
-	if card.Clicked() {
+	if !actionClicked && card.Clicked() {
 		a.player.PlayQueue(list, idx)
 	}
 }

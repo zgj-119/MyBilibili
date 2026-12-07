@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -68,20 +69,46 @@ func (a *App) renderMainContent(c *ui.Context, pal Palette, snap player.Snapshot
 
 func (a *App) renderDiscoverPage(c *ui.Context, pal Palette, snap player.Snapshot) {
 	a.dataMu.RLock()
+	tab := a.discoverTab
 	tracks := append([]bilibili.Track(nil), a.discoverTracks...)
 	loading := a.discoverLoading
+	loadingMore := a.discoverLoadingMore
+	hasMore := a.discoverHasMore
+	personalized := a.discoverPersonalized
 	errMsg := a.discoverErr
+	user := a.user
 	a.dataMu.RUnlock()
+
+	subtitle := "听几首歌、收藏或登录 B 站，首页「为你推荐」将实时适应你的口味"
+	switch tab {
+	case DiscoverForYou:
+		if personalized {
+			subtitle = "结合你的听歌、收藏、搜索与 B 站画像实时生成的个性化推荐流"
+		}
+	case DiscoverFollowing:
+		if user != nil {
+			subtitle = "已关注 UP 主的最新投稿视频 · " + user.Name
+		} else {
+			subtitle = "登录 B 站即可同步查看关注 UP 主的最新视频动态"
+		}
+	case DiscoverTrending:
+		subtitle = "B 站音乐区全站热门歌曲、翻唱与现场，点击即可听歌或随时切看原视频"
+	}
 
 	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Text(c, "发现音乐").FontSize(26).FontWeight(800).LetterSpacing(-0.3).TextColor(pal.Text)
-			ui.Text(c, "B 站音乐区热门歌曲、翻唱与现场，点击即可听歌或随时切看原视频").FontSize(13).TextColor(pal.TextMuted)
+			ui.Text(c, subtitle).FontSize(13).TextColor(pal.TextMuted)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if len(tracks) > 0 {
 				if ui.PrimaryButton(c.Key("disc-play-all"), "播放全部").Clicked() {
 					a.player.PlayQueue(tracks, 0)
+				}
+			}
+			if tab == DiscoverForYou {
+				if ui.Button(c.Key("disc-swap-top"), "换一换").Clicked() {
+					go a.LoadDiscover()
 				}
 			}
 			if iconButton(c.Key("disc-refresh"), iconRefresh, 16, pal.TextSecondary, "刷新推荐").Clicked() {
@@ -90,9 +117,18 @@ func (a *App) renderDiscoverPage(c *ui.Context, pal Palette, snap player.Snapsho
 		})
 	})
 
-	// 直达栏：清爽单层输入栏（告别双层套框），支持粘贴 B 站视频链接/BV 号展开多 P 或直接搜歌
+	// 推流频道切换条：为你推荐 / 关注更新 / 音乐热门
+	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		for _, opt := range discoverTabOptions {
+			if deskChip(c.Key(fmt.Sprintf("desk-dtab-%d", opt.tab)), opt.label, tab == opt.tab, pal).Clicked() {
+				a.SetDiscoverTab(opt.tab)
+			}
+		}
+	})
+
+	// 直达栏：清爽单层输入栏（告别双层套框），支持粘贴 B 站视频链接/BV/b23.tv 展开多 P 或直接搜歌
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-		inp := ui.SearchField(c.Key("direct-bv"), &a.directLinkInput).Placeholder("粘贴 B 站视频链接 / BV 号（自动展开多 P），或直接输入歌名搜索…").Grow(1)
+		inp := ui.SearchField(c.Key("direct-bv"), &a.directLinkInput).Placeholder("粘贴 B 站视频链接 / BV / b23.tv 短链，或直接输入歌名与 UP 主搜索…").Grow(1)
 		if inp.Submitted() {
 			q := a.directLinkInput
 			a.directLinkInput = ""
@@ -105,8 +141,21 @@ func (a *App) renderDiscoverPage(c *ui.Context, pal Palette, snap player.Snapsho
 		}
 	})
 
+	if tab == DiscoverFollowing && user == nil && !loading && len(tracks) == 0 {
+		ui.Row(c).FillWidth().Padding(24, 16).Radius(14).Background(pal.Card).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Text(c, "登录后查看关注 UP 主最新投稿").FontSize(15).FontWeight(700).TextColor(pal.Text)
+				ui.Text(c, "支持扫码或粘贴 Cookie 登录，同时解锁 B 站个性化首页推流").FontSize(12.5).TextColor(pal.TextMuted)
+			})
+			if ui.PrimaryButton(c.Key("desk-disc-login"), "登录 B 站").Clicked() {
+				a.OpenLoginModal()
+			}
+		})
+		return
+	}
+
 	if loading && len(tracks) == 0 {
-		ui.Text(c, "正在加载 B 站音乐区热门榜单…").FontSize(14).TextColor(pal.TextMuted)
+		ui.Text(c, "正在加载推荐内容…").FontSize(14).TextColor(pal.TextMuted)
 		return
 	}
 	if errMsg != "" && len(tracks) == 0 {
@@ -131,9 +180,28 @@ func (a *App) renderDiscoverPage(c *ui.Context, pal Palette, snap player.Snapsho
 
 	ui.Grid(c).FillWidth().Columns(cols).Gap(16).Children(func() {
 		for i, tr := range tracks {
-			a.renderTrackCard(c, pal, snap, tr, tracks, i)
+			a.renderTrackCard(c, pal, snap, tr, tracks, i, tab == DiscoverForYou)
 		}
 	})
+
+	if tab == DiscoverForYou || (tab == DiscoverFollowing && hasMore) {
+		ui.Row(c).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(10).PaddingTop(10).Children(func() {
+			if tab == DiscoverForYou {
+				if ui.Button(c.Key("desk-disc-swap"), "换一换").Clicked() {
+					go a.LoadDiscover()
+				}
+			}
+			if hasMore {
+				lbl := "加载更多"
+				if loadingMore {
+					lbl = "正在加载…"
+				}
+				if ui.PrimaryButton(c.Key("desk-disc-more"), lbl).Clicked() {
+					a.LoadMoreDiscover()
+				}
+			}
+		})
+	}
 }
 
 // isCurrentTrack 判断列表条目是否对应当前正在播放的曲目。
@@ -169,7 +237,7 @@ func renderTrackIndexCell(c *ui.Context, idx int, isCurrent, playing bool, pal P
 	ui.Text(c, fmt.Sprintf("%d", idx+1)).FontSize(12).FontFeatures("tnum").TextColor(pal.TextMuted).Width(32).NoWrap().TextAlign(ui.End)
 }
 
-func (a *App) renderTrackCard(c *ui.Context, pal Palette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int) {
+func (a *App) renderTrackCard(c *ui.Context, pal Palette, snap player.Snapshot, tr bilibili.Track, list []bilibili.Track, idx int, allowDislike bool) {
 	isCurrent := isCurrentTrack(snap.Track, tr)
 	bmp, _ := a.getCover(tr.CoverURL)
 
@@ -203,6 +271,25 @@ func (a *App) renderTrackCard(c *ui.Context, pal Palette, snap player.Snapshot, 
 		cov := ui.Box(c.Key(fmt.Sprintf("card-cov-%d-%s", idx, tr.Key()))).FillWidth().Height(124).Radius(10).Clip().Background(pal.SurfaceRaised)
 		cov.Children(func() {
 			renderFadeCover(c, cov, bmp, 26, pal.TextMuted)
+			if src := strings.TrimSpace(tr.Source); src != "" && src != "音乐热门" {
+				ui.Box(c).Absolute().Left(6).Top(6).Padding(2, 6).Radius(5).Background(ui.Hex("#000000").Alpha(0.64)).PassThrough().Children(func() {
+					ui.Text(c, src).FontSize(10).FontWeight(600).TextColor(colorWhite).SingleLine().MaxWidth(116)
+				})
+			}
+			if allowDislike && (hovered || a.isHeadless) {
+				dis := ui.ButtonBase(c.Key(fmt.Sprintf("card-dis-%d-%s", idx, tr.Key()))).
+					Absolute().Right(6).Top(6).Size(24, 24).Radius(12).
+					Background(ui.Hex("#000000").Alpha(0.64)).
+					AlignItems(ui.Center).Justify(ui.Center).
+					FocusRing(false).Label("不感兴趣 " + tr.DisplayTitle()).Tooltip("不感兴趣").Cursor(ui.CursorPointer)
+				dis.Children(func() {
+					ui.Icon(c, iconClose).Size(11, 11).TextColor(colorWhite)
+				})
+				if dis.Clicked() {
+					badgeClicked = true
+					a.DislikeDiscoverTrack(tr)
+				}
+			}
 			// 右下角纯时长角标（多 P 数由底栏独立可点击胶囊展示，避免同一卡片重复显示 2P）
 			badge := formatSeconds(tr.Duration)
 			ui.Box(c).Absolute().Right(6).Bottom(6).Padding(2, 6).Radius(5).Background(ui.Hex("#000000").Alpha(0.70)).PassThrough().Children(func() {

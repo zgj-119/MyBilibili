@@ -1066,6 +1066,225 @@ func (c *Client) MusicRanking(ctx context.Context) ([]Track, error) {
 	return tracks, nil
 }
 
+// HomeFeed 拉取 B 站首页个性化推荐流（换一换 / 猜你喜欢）。
+// 登录态下直接返回基于当前 B 站账号画像的个性化视频流；游客态按设备标识与 freshIdx 轮换返回。
+func (c *Client) HomeFeed(ctx context.Context, freshIdx int) ([]Track, error) {
+	if freshIdx <= 0 {
+		freshIdx = 1
+	}
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			Item []struct {
+				ID         int64  `json:"id"`
+				BVID       string `json:"bvid"`
+				CID        int64  `json:"cid"`
+				Goto       string `json:"goto"`
+				Title      string `json:"title"`
+				Pic        string `json:"pic"`
+				Duration   int    `json:"duration"`
+				IsFollowed int    `json:"is_followed"`
+				Owner      struct {
+					MID  int64  `json:"mid"`
+					Name string `json:"name"`
+				} `json:"owner"`
+				RcmdReason *struct {
+					Content string `json:"content"`
+				} `json:"rcmd_reason"`
+			} `json:"item"`
+		} `json:"data"`
+	}
+	idxStr := strconv.Itoa(freshIdx)
+	err := c.getWBIJSON(ctx, "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd", map[string]string{
+		"fresh_type":   "4",
+		"version":      "1",
+		"ps":           "16",
+		"fresh_idx":    idxStr,
+		"fresh_idx_1h": idxStr,
+		"brush":        idxStr,
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("bilibili: home feed failed (code=%d %s)", resp.Code, resp.Message)
+	}
+	tracks := make([]Track, 0, len(resp.Data.Item))
+	for _, it := range resp.Data.Item {
+		if it.BVID == "" || (it.Goto != "" && it.Goto != "av") {
+			continue
+		}
+		src := "猜你喜欢"
+		if it.IsFollowed == 1 {
+			src = "已关注 UP"
+		} else if it.RcmdReason != nil && strings.TrimSpace(it.RcmdReason.Content) != "" {
+			src = strings.TrimSpace(it.RcmdReason.Content)
+		}
+		tracks = append(tracks, Track{
+			BVID:       it.BVID,
+			AID:        it.ID,
+			CID:        it.CID,
+			Title:      strings.TrimSpace(it.Title),
+			Artist:     strings.TrimSpace(it.Owner.Name),
+			ArtistMID:  it.Owner.MID,
+			CoverURL:   normalizeImageURL(it.Pic),
+			Duration:   it.Duration,
+			Page:       1,
+			TotalPages: 0,
+			Source:     src,
+		})
+	}
+	return tracks, nil
+}
+
+// RelatedVideos 获取与指定视频强相关的 B 站图谱推荐（无需登录即可按用户听歌/收藏种子召回相似内容）。
+func (c *Client) RelatedVideos(ctx context.Context, bvid string) ([]Track, error) {
+	bvid = ExtractBVID(bvid)
+	if bvid == "" {
+		return nil, fmt.Errorf("bilibili: invalid bvid for related")
+	}
+	_ = c.EnsureGuestIdentity(ctx)
+
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    []struct {
+			BVID     string `json:"bvid"`
+			AID      int64  `json:"aid"`
+			CID      int64  `json:"cid"`
+			Title    string `json:"title"`
+			Pic      string `json:"pic"`
+			Duration int    `json:"duration"`
+			Videos   int    `json:"videos"`
+			Owner    struct {
+				MID  int64  `json:"mid"`
+				Name string `json:"name"`
+			} `json:"owner"`
+		} `json:"data"`
+	}
+	endpoint := "https://api.bilibili.com/x/web-interface/archive/related?bvid=" + url.QueryEscape(bvid)
+	if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("bilibili: related failed (code=%d %s)", resp.Code, resp.Message)
+	}
+	tracks := make([]Track, 0, len(resp.Data))
+	for _, it := range resp.Data {
+		if it.BVID == "" || it.BVID == bvid {
+			continue
+		}
+		total := it.Videos
+		if total <= 0 {
+			total = 1
+		}
+		tracks = append(tracks, Track{
+			BVID:       it.BVID,
+			AID:        it.AID,
+			CID:        it.CID,
+			Title:      strings.TrimSpace(it.Title),
+			Artist:     strings.TrimSpace(it.Owner.Name),
+			ArtistMID:  it.Owner.MID,
+			CoverURL:   normalizeImageURL(it.Pic),
+			Duration:   it.Duration,
+			Page:       1,
+			TotalPages: total,
+			Source:     "相似推荐",
+		})
+	}
+	return tracks, nil
+}
+
+// FollowingFeed 拉取已登录用户关注 UP 主的最新视频动态（支持 offset 翻页）。
+func (c *Client) FollowingFeed(ctx context.Context, offset string) (FollowingPage, error) {
+	if !c.Session().LoggedIn() {
+		return FollowingPage{}, ErrNotLoggedIn
+	}
+	_ = c.EnsureGuestIdentity(ctx)
+
+	q := url.Values{}
+	q.Set("type", "video")
+	if strings.TrimSpace(offset) != "" {
+		q.Set("offset", strings.TrimSpace(offset))
+	}
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			HasMore bool   `json:"has_more"`
+			Offset  string `json:"offset"`
+			Items   []struct {
+				Modules struct {
+					ModuleAuthor struct {
+						MID     int64  `json:"mid"`
+						Name    string `json:"name"`
+						PubTime string `json:"pub_time"`
+					} `json:"module_author"`
+					ModuleDynamic struct {
+						Major *struct {
+							Type    string `json:"type"`
+							Archive *struct {
+								AID          string `json:"aid"`
+								BVID         string `json:"bvid"`
+								Title        string `json:"title"`
+								Cover        string `json:"cover"`
+								Duration     int    `json:"duration"`
+								DurationText string `json:"duration_text"`
+							} `json:"archive"`
+						} `json:"major"`
+					} `json:"module_dynamic"`
+				} `json:"modules"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	endpoint := "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?" + q.Encode()
+	if err := c.getJSON(ctx, endpoint, &resp); err != nil {
+		return FollowingPage{}, err
+	}
+	if resp.Code == -101 {
+		return FollowingPage{}, ErrNotLoggedIn
+	}
+	if resp.Code != 0 {
+		return FollowingPage{}, fmt.Errorf("bilibili: following feed failed (code=%d %s)", resp.Code, resp.Message)
+	}
+
+	tracks := make([]Track, 0, len(resp.Data.Items))
+	for _, it := range resp.Data.Items {
+		maj := it.Modules.ModuleDynamic.Major
+		if maj == nil || maj.Archive == nil || maj.Archive.BVID == "" {
+			continue
+		}
+		arc := maj.Archive
+		dur := arc.Duration
+		if dur <= 0 {
+			dur = parseColonDuration(arc.DurationText)
+		}
+		aid, _ := strconv.ParseInt(strings.TrimSpace(arc.AID), 10, 64)
+		src := "关注更新"
+		if pt := strings.TrimSpace(it.Modules.ModuleAuthor.PubTime); pt != "" {
+			src = pt
+		}
+		tracks = append(tracks, Track{
+			BVID:       arc.BVID,
+			AID:        aid,
+			Title:      strings.TrimSpace(arc.Title),
+			Artist:     strings.TrimSpace(it.Modules.ModuleAuthor.Name),
+			ArtistMID:  it.Modules.ModuleAuthor.MID,
+			CoverURL:   normalizeImageURL(arc.Cover),
+			Duration:   dur,
+			Page:       1,
+			TotalPages: 0,
+			Source:     src,
+		})
+	}
+	return FollowingPage{
+		Tracks:  tracks,
+		Offset:  resp.Data.Offset,
+		HasMore: resp.Data.HasMore && resp.Data.Offset != "",
+	}, nil
+}
+
 // VideoDetail 获取视频详情、全部分 P 与关联合集信息。
 func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, error) {
 	bvid = ExtractBVID(bvid)

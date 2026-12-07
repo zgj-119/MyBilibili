@@ -359,6 +359,13 @@ type SearchPage struct {
 	HasMore    bool    `json:"has_more"`
 }
 
+// FollowingPage 表示关注 UP 主最新视频动态的一页数据。
+type FollowingPage struct {
+	Tracks  []Track `json:"tracks"`
+	Offset  string  `json:"offset"`
+	HasMore bool    `json:"has_more"`
+}
+
 // SubtitleTrack 描述 B 站自带的一条字幕轨。
 type SubtitleTrack struct {
 	Lang    string `json:"lang"`
