@@ -69,7 +69,7 @@ jobs:
         run: go tool mygo build -platform ios/simulator
 
       - name: E2E launch & smoke test on iOS Simulator
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           run_with_timeout() {
@@ -108,7 +108,14 @@ jobs:
             exit 1
           fi
           echo "==> Launching $BUNDLE_ID"
-          LAUNCH_OUT="$(run_with_timeout 30 xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID")"
+          LAUNCH_OUT=""
+          for attempt in 1 2 3; do
+            if LAUNCH_OUT="$(run_with_timeout 60 xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID")"; then
+              break
+            fi
+            echo "launch attempt $attempt waiting for SpringBoard..."
+            sleep 5
+          done
           echo "$LAUNCH_OUT"
           PID="$(printf '%s\n' "$LAUNCH_OUT" | awk '{print $NF}')"
           test -n "$PID"
