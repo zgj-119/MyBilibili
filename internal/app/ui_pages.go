@@ -249,7 +249,7 @@ func (a *App) renderDiscoverPage(pal Palette) {
 			}),
 		).Children(func() {
 			for i, tr := range tracks {
-				a.renderTrackCard(pal, curPlay, tr, tracks, i, tab == DiscoverForYou)
+				a.renderTrackCard(pal, curPlay, tr, i, tab == DiscoverForYou)
 			}
 		})
 
@@ -291,7 +291,7 @@ func renderTrackIndexCell(idx int, isCurrent, playing bool, pal Palette) {
 	ui.Textf("%d", idx+1).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(pal.TextMuted), s.Width(32), s.NoWrap(true), s.TextAlign(s.End))
 }
 
-func (a *App) renderTrackCard(pal Palette, curPlay *ui.Memo[playIndicator], tr bilibili.Track, list []bilibili.Track, idx int, allowDislike bool) {
+func (a *App) renderTrackCard(pal Palette, curPlay *ui.Memo[playIndicator], tr bilibili.Track, idx int, allowDislike bool) {
 	hovered := ui.NewSignal(false)
 	isCur := ui.NewMemo(func() bool { return curPlay.Get().matches(tr) })
 	playOp := ui.AnimateTo(func() float32 {
@@ -319,7 +319,7 @@ func (a *App) renderTrackCard(pal Palette, curPlay *ui.Memo[playIndicator], tr b
 
 	ui.Column().Key(fmt.Sprintf("card-%d-%s", idx, tr.Key())).Style(cardStyle...).
 		OnHover(func(in bool) { hovered.Set(in) }).
-		OnClick(func() { a.player.PlayQueue(list, idx) }).
+		OnClick(func() { a.player.PlaySingle(tr) }).
 		Children(func() {
 			ui.Box().Key(fmt.Sprintf("card-cov-%d-%s", idx, tr.Key())).Style(
 				s.Width(s.Fill), s.Height(124), s.Radius(10), s.Overflow(s.Clip), s.Background(pal.SurfaceRaised),
@@ -549,7 +549,7 @@ func (a *App) renderDownloadsPage(pal Palette) {
 					}),
 					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}, Colors: true}),
 				).OnClick(func() {
-					a.player.PlayQueue(tracks, idx)
+					a.player.PlaySingle(tr)
 				}).Children(func() {
 					ui.DynamicOn(func() [2]bool {
 						st := curPlay.Get()
@@ -828,7 +828,9 @@ func (a *App) renderVideoDetailPage(pal Palette) {
 						a.player.PlayQueue(tracks, 0)
 					})
 					ui.Button("直接看原视频").Key("det-play-mv").OnClick(func() {
-						a.player.PlayQueue(tracks, 0)
+						if len(tracks) > 0 {
+							a.player.PlaySingle(tracks[0])
+						}
 						a.setVideoModeWithWindow(player.VideoTheater)
 					})
 					ui.Button("存为本地歌单").Key("det-save-pl").OnClick(func() {
@@ -885,7 +887,7 @@ func (a *App) renderTrackList(pal Palette, tracks []bilibili.Track, localPlaylis
 				}),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond}, Colors: true}),
 			).OnClick(func() {
-				a.player.PlayQueue(tracks, idx)
+				a.player.PlaySingle(track)
 			}).Children(func() {
 				ui.DynamicOn(func() [2]bool {
 					st := curPlay.Get()

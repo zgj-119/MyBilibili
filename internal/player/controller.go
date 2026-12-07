@@ -427,11 +427,22 @@ func (c *Controller) PlayQueue(tracks []bilibili.Track, startIndex int) {
 	c.startTrack(track, 0, true)
 }
 
+// tracksMatch 判断两条曲目是否为同一视频/分 P：任一方未带 CID 时按 BVID 匹配（避免搜索/发现页重复插入同一首）。
+func tracksMatch(a, b bilibili.Track) bool {
+	if a.BVID == "" || b.BVID == "" || a.BVID != b.BVID {
+		return false
+	}
+	if a.CID > 0 && b.CID > 0 {
+		return a.CID == b.CID
+	}
+	return a.Page <= 1 && b.Page <= 1
+}
+
 // PlaySingle 如果曲目已在队列则切换播放，否则插入当前位置并播放。
 func (c *Controller) PlaySingle(track bilibili.Track) {
 	c.mu.Lock()
 	for i, existing := range c.queue {
-		if existing.Key() == track.Key() {
+		if existing.Key() == track.Key() || tracksMatch(existing, track) {
 			c.index = i
 			t := c.queue[i]
 			c.mu.Unlock()
@@ -450,6 +461,30 @@ func (c *Controller) PlaySingle(track bilibili.Track) {
 	c.mu.Unlock()
 
 	c.startTrack(track, 0, true)
+}
+
+// ClearQueue 清空待播队列并停止当前播放。
+func (c *Controller) ClearQueue() {
+	c.mu.Lock()
+	c.gen++
+	if c.loadCancel != nil {
+		c.loadCancel()
+		c.loadCancel = nil
+	}
+	c.queue = nil
+	c.index = -1
+	c.current = nil
+	c.streams = nil
+	c.loading = false
+	c.desiredPlay = false
+	c.videoMode = VideoOff
+	c.statusText = ""
+	c.lastError = ""
+	c.stopAudioLocked()
+	c.stopVideoOverlayLocked()
+	c.mu.Unlock()
+	c.sysMedia.Clear()
+	c.notify()
 }
 
 // EnqueueNext 将曲目加入“下一首播放”。

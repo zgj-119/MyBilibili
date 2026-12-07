@@ -858,7 +858,7 @@ func (a *App) renderMobileDiscoverPage(mp mobilePalette, padH float32) {
 
 		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(gap)).Children(func() {
 			for i, tr := range tracks {
-				a.renderMobileTrackCard(mp, playInd, tr, tracks, i, coverH, tab == DiscoverForYou)
+				a.renderMobileTrackCard(mp, playInd, tr, i, coverH, tab == DiscoverForYou)
 			}
 		})
 
@@ -887,7 +887,7 @@ func (a *App) renderMobileDiscoverPage(mp mobilePalette, padH float32) {
 	})
 }
 
-func (a *App) renderMobileTrackCard(mp mobilePalette, playInd *ui.Memo[playIndicator], tr bilibili.Track, list []bilibili.Track, idx int, coverH float32, allowDislike bool) {
+func (a *App) renderMobileTrackCard(mp mobilePalette, playInd *ui.Memo[playIndicator], tr bilibili.Track, idx int, coverH float32, allowDislike bool) {
 	isCurrentMemo := ui.NewMemo(func() bool {
 		return playInd.Get().matches(tr)
 	})
@@ -907,7 +907,7 @@ func (a *App) renderMobileTrackCard(mp mobilePalette, playInd *ui.Memo[playIndic
 		Style(cardStyle...).
 		Role(ui.RoleButton).Label(tr.DisplayTitle()).
 		OnClick(func() {
-			a.player.PlayQueue(list, idx)
+			a.player.PlaySingle(tr)
 		})
 	card.Children(func() {
 		ui.Box().Key(fmt.Sprintf("mcard-cov-%d-%s", idx, tr.Key())).Style(
@@ -1467,7 +1467,7 @@ func (a *App) renderMobileDownloads(mp mobilePalette, playInd *ui.Memo[playIndic
 					return style.Transparent
 				}),
 			).OnClick(func() {
-				a.player.PlayQueue(tracks, idx)
+				a.player.PlaySingle(tr)
 			})
 			row.Children(func() {
 				ui.Box().Style(
@@ -1571,7 +1571,9 @@ func (a *App) renderMobileVideoDetailPage(mp mobilePalette) {
 					a.player.PlayQueue(tracks, 0)
 				})
 				mobActionPill(nil, "看原视频", mp.SurfaceRaised, mp.Text, 34).Key("mob-detail-mv").OnClick(func() {
-					a.player.PlayQueue(tracks, 0)
+					if len(tracks) > 0 {
+						a.player.PlaySingle(tracks[0])
+					}
 					a.nowPlayingOpen = true
 					a.setVideoModeWithWindow(player.VideoCover)
 					a.bumpUI()
@@ -1644,7 +1646,7 @@ func (a *App) renderMobileTrackList(mp mobilePalette, playInd *ui.Memo[playIndic
 					return style.Transparent
 				}),
 			).OnClick(func() {
-				a.player.PlayQueue(tracks, idx)
+				a.player.PlaySingle(tr)
 			})
 			row.Children(func() {
 				thumbLabel := "播放 " + tr.DisplayTitle()
@@ -1658,7 +1660,7 @@ func (a *App) renderMobileTrackList(mp mobilePalette, playInd *ui.Memo[playIndic
 					if hasMultiP {
 						a.OpenVideoDetail(tr.BVID)
 					} else {
-						a.player.PlayQueue(tracks, idx)
+						a.player.PlaySingle(tr)
 					}
 				}).Children(func() {
 					a.renderLiveCover(tr.CoverURL, 16, mp.TextMuted)
@@ -3635,6 +3637,17 @@ func (a *App) renderMobileQueueSheet(mp mobilePalette) {
 					mobEmptyState(iconQueue, "队列还是空的", "点选任意歌曲即可开始播放", "", "", nil, mp)
 					return
 				}
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+					ui.ButtonBase().Key("mob-q-clear").Style(
+						style.Height(28), style.Padding(0, 10), style.Radius(14),
+						style.Background(mp.SurfaceRaised),
+						style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+					).FocusRing(false).Label("清空队列").OnClick(func() {
+						a.player.ClearQueue()
+					}).Children(func() {
+						ui.Text("清空队列").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(mp.TextSub), style.NoWrap(true))
+					})
+				})
 				ui.ScrollView().Key("mob-q-scroll").Style(
 					style.Width(style.Fill),
 					style.Height(func() style.Length {

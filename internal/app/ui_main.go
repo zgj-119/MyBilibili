@@ -1279,9 +1279,22 @@ func (a *App) renderQueueDrawer(pal Palette) {
 				snap := a.player.Snapshot()
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center)).DragWindow().Children(func() {
 					ui.Textf("待播队列 (%d)", len(snap.Queue)).Style(style.FontSize(16), style.FontWeight(700), style.TextColor(pal.Text))
-					iconButton(iconClose, 15, pal.TextSecondary, "关闭队列").Key("desk-queue-close").OnClick(func() {
-						a.queueDrawerOpen = false
-						a.bumpUI()
+					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+						if len(snap.Queue) > 0 {
+							ui.ButtonBase().Key("desk-queue-clear").Style(
+								style.Height(26), style.Padding(0, 10), style.Radius(13),
+								style.Background(pal.SurfaceRaised), style.Hover(style.Background(pal.Hover)),
+								style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
+							).FocusRing(false).Label("清空队列").OnClick(func() {
+								a.player.ClearQueue()
+							}).Children(func() {
+								ui.Text("清空").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(pal.TextSecondary), style.NoWrap(true))
+							})
+						}
+						iconButton(iconClose, 15, pal.TextSecondary, "关闭队列").Key("desk-queue-close").OnClick(func() {
+							a.queueDrawerOpen = false
+							a.bumpUI()
+						})
 					})
 				})
 				if len(snap.Queue) == 0 {

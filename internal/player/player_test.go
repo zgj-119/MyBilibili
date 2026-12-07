@@ -358,6 +358,34 @@ func TestComputeVideoSyncZones(t *testing.T) {
 	}
 }
 
+func TestPlaySingleDedupAndClearQueue(t *testing.T) {
+	c := NewController(bilibili.NewClient(), nil, nil, nil, nil)
+	defer c.Close()
+
+	// 1. 连续 PlaySingle 仅插入所点击单曲，不会带入无关列表；相同 BVID（CID=0 与已解析 CID）去重。
+	c.PlaySingle(bilibili.Track{BVID: "BV1AAA", CID: 101, Title: "曲目 A", Page: 1})
+	c.PlaySingle(bilibili.Track{BVID: "BV1BBB", CID: 201, Title: "曲目 B", Page: 1})
+	c.PlaySingle(bilibili.Track{BVID: "BV1AAA", CID: 0, Title: "曲目 A"}) // 模拟从发现/搜索页再次点击
+	snap := c.Snapshot()
+	if len(snap.Queue) != 2 || snap.QueueIndex != 0 {
+		t.Fatalf("expected deduped 2-item queue at index 0, got len=%d idx=%d", len(snap.Queue), snap.QueueIndex)
+	}
+
+	// 多 P 同 BVID 不同 CID 允许并存
+	c.PlaySingle(bilibili.Track{BVID: "BV1AAA", CID: 102, Title: "曲目 A P2", Page: 2})
+	snap = c.Snapshot()
+	if len(snap.Queue) != 3 || snap.QueueIndex != 1 {
+		t.Fatalf("expected multi-P track inserted at index 1, got len=%d idx=%d", len(snap.Queue), snap.QueueIndex)
+	}
+
+	// 2. ClearQueue 一键清空队列与当前曲目
+	c.ClearQueue()
+	snap = c.Snapshot()
+	if len(snap.Queue) != 0 || snap.QueueIndex != -1 || snap.Track != nil {
+		t.Fatalf("expected empty queue after ClearQueue, got len=%d idx=%d track=%+v", len(snap.Queue), snap.QueueIndex, snap.Track)
+	}
+}
+
 func TestLiveAudioStreamDecodeAndSeek(t *testing.T) {
 	if os.Getenv("MYBILI_LIVE") != "1" {
 		t.Skip("set MYBILI_LIVE=1 to test live Bilibili DASH m4s decoding via mygo/audio")

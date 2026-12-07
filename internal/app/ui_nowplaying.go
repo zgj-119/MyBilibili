@@ -609,6 +609,13 @@ func (a *App) renderNowPlayingQueue(pal Palette, textMain, textMuted s.Color) {
 		return queueKey{n: len(snap.Queue), index: snap.QueueIndex, cur: cur}
 	}, func(_ queueKey) {
 		snap := a.player.Snapshot()
+		if len(snap.Queue) > 0 {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(0, 2, 6, 2)).Children(func() {
+				glassPill("清空队列", "清空待播队列", false).Key("np-q-clear").OnClick(func() {
+					a.player.ClearQueue()
+				})
+			})
+		}
 		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				for i, tr := range snap.Queue {
