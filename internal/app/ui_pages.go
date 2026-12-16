@@ -413,8 +413,8 @@ func (a *App) renderSearchPage(pal Palette) {
 		errMsg := a.searchErr
 		a.dataMu.RUnlock()
 
-		// 排序切换栏
-		if activeKeyword != "" || len(results) > 0 || loading {
+		// 排序切换栏（短链解析 loading 期间不展示）
+		if activeKeyword != "" || len(results) > 0 {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 				for _, opt := range searchOrderOptions {
 					o := opt
@@ -460,7 +460,7 @@ func (a *App) renderSearchPage(pal Palette) {
 			return
 		}
 		if len(results) == 0 {
-			ui.Text("输入歌名、歌手或 B 站视频链接开始搜索").Style(s.FontSize(14), s.TextColor(pal.TextMuted))
+			ui.Text("输入歌名、UP主或粘贴 BV / b23.tv 视频链接开始搜索").Style(s.FontSize(14), s.TextColor(pal.TextMuted))
 			return
 		}
 
@@ -479,7 +479,7 @@ func (a *App) renderSearchPage(pal Palette) {
 				if loadingMore {
 					lbl = "正在加载…"
 				}
-				ui.Button(lbl).Key("desk-search-more").OnClick(func() {
+				ui.Button(lbl).Key("desk-search-more").Disabled(loadingMore).OnClick(func() {
 					a.LoadMoreSearch()
 				})
 			})

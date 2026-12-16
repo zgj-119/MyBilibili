@@ -85,6 +85,7 @@
     - 在 `internal/library` 持久化本地兴趣画像（完播/快切/收藏/加歌单/搜词自动学习 UP 主与主题词权重、显式「不感兴趣」屏蔽与近期 200 条曝光去重队列）；`internal/recommend` 实现 4 路并发召回、多因子打分、曝光冷却、UP 主不相邻/上限打散及 15%~20% 探索槽防信息茧房。
     - 首页升级为「为你推荐 / 关注更新 / 音乐热门」三频道推流，支持卡片推荐理由角标、一键「不感兴趣」、底部「换一换」与「加载更多」无限流，并补齐离线交互 E2E 与真实接口 E2E。
   - **MyGo 1.0 Beta 响应式架构升级与代码精简**：全面从即时模式升级至 MyGo 1.0 细粒度信号架构（`ui.Signal` / `ui.Memo` / `ui.DynamicOn` / `package style` 属性与 `mygo vet` 静态检查），同步清理旧版兼容包装与重复代码（合并桌面与移动端进度条逻辑、抽离桌面统一弹窗脚手架与移动端共用垂直拖拽手势、移除旧 `SearchVideos` 冗余包装与点击防冒泡 hack），全量 `go tool mygo vet .` 与 `go test -race ./...` 零警告通过。
+  - PR 评审安全与真机体验加固：短链重定向强制升级 `https` 并限制 B 站域名白名单与超时错误透传；`av` 号改走本地算法免网络往返、搜索风控统一包装 `ErrRiskControl` 并限制 `all/v2` 额外等待上限与精确 UP 置顶；`Iosmedia.swift` 修复来电/Siri 中断回声清空自动续播、补齐切歌窗口 `beginBackgroundTask("TrackTransition")` 保活、在异步派发前同步更新快照避免锁屏 NowPlaying 回写旧值、消除切音质 `pendingSeekSeconds` + `play()` 竞态并仅对 `.m3u8`/本地文件启用精确定时；`dashhls` 无锁中断关闭避免弱网切歌阻塞播放主锁，加固 64 位 MP4 box 边界与旧实例控制短路；补齐横屏全屏 MV 叠加歌词安全区避让、前台低内存保留近期封面与 `coverSem` 并发限流、异步短链 `searchSeq` 复核、iOS 更新页侧载提示及 CI 权限/精简。
 
 ## 下一步候选
 

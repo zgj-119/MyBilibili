@@ -1045,7 +1045,7 @@ func (a *App) renderMobileSearchPage(mp mobilePalette) {
 		errMsg := a.searchErr
 		a.dataMu.RUnlock()
 
-		if activeKeyword != "" || len(results) > 0 || loading {
+		if activeKeyword != "" || len(results) > 0 {
 			ui.ScrollView().Key("mob-search-orders").Style(
 				style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Gap(8),
 			).Children(func() {
@@ -1119,7 +1119,7 @@ func (a *App) renderMobileSearchPage(mp mobilePalette) {
 				if loadingMore {
 					lbl = "正在加载…"
 				}
-				mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 38).Key("mob-search-more").OnClick(func() {
+				mobActionPill(nil, lbl, mp.SurfaceRaised, mp.Text, 38).Key("mob-search-more").Disabled(loadingMore).OnClick(func() {
 					a.LoadMoreSearch()
 				})
 			})
@@ -3362,14 +3362,22 @@ func (a *App) renderMobileVideoFullScreen(pal Palette) {
 				return
 			}
 			ui.Row().Style(
-				style.Position(style.Absolute), style.Left(24), style.Right(24),
+				style.Position(style.Absolute),
 				style.Justify(style.Center),
-				style.Bottom(func() style.Length {
+				style.Dynamic(func() style.Attr {
+					in := safeArea.Get()
+					padL := max(float32(18), in.Left+12)
+					padR := max(float32(18), in.Right+12)
+					padB := max(float32(14), in.Bottom+8)
+					lrcBot := padB + 6
 					if controlsVisible.Get() {
-						padB := max(float32(14), safeArea.Get().Bottom+8)
-						return style.Px(92 + padB)
+						lrcBot = 92 + padB
 					}
-					return style.Px(20)
+					return style.Of(
+						style.Left(max(float32(24), padL)),
+						style.Right(max(float32(24), padR)),
+						style.Bottom(lrcBot),
+					)
 				}),
 			).PassThrough(true).Children(func() {
 				ui.Column().Style(

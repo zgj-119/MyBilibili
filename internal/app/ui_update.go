@@ -662,14 +662,19 @@ func (a *App) renderMobileUpdateSubPage(mp mobilePalette) {
 
 					dlLbl := "下载安装包"
 					lowAsset := strings.ToLower(info.AssetName)
+					isIOSPkg := runtime.GOOS == "ios" || strings.HasSuffix(lowAsset, ".ipa")
 					if runtime.GOOS == "android" || strings.HasSuffix(lowAsset, ".apk") {
 						dlLbl = "下载安装包 (APK)"
-					} else if runtime.GOOS == "ios" || strings.HasSuffix(lowAsset, ".ipa") {
+					} else if isIOSPkg {
 						dlLbl = "下载安装包 (IPA)"
 					}
 					mobActionPill(iconDownload, dlLbl, mp.Accent, colorWhite, 42).Key("mob-upd-dl").Style(style.Width(style.Fill)).OnClick(func() {
 						a.OpenUpdateDownload()
 					})
+					if isIOSPkg {
+						ui.Text("提示：Safari 无法直接安装 .ipa，下载后请通过 AltStore / SideStore / Sideloadly / TrollStore 侧载安装。").
+							Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(mp.TextMuted))
+					}
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 						mobActionPill(nil, "GitHub 发布页", mp.SurfaceRaised, mp.Text, 38).Key("mob-upd-github").Style(style.Grow(1)).OnClick(func() {
 							a.OpenReleasePage()

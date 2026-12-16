@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -130,6 +131,7 @@ type App struct {
 	themePref            string // "dark" | "light" | "system"
 	deskCfg              library.DeskSettings
 	bgVideoMode          player.VideoMode
+	suspended            atomic.Bool
 
 	// WebDAV 多端同步表单与运行状态
 	webdavEndpoint    *ui.Signal[string]
@@ -267,11 +269,12 @@ type App struct {
 	openExternalFn       func(string) error
 	relaunchFn           func()
 
-	// 封面位图缓存（使用 B 站缩略图参数限制内存占用）
+	// 封面位图缓存（使用 B 站缩略图参数限制内存占用，最多 4 并发拉取/解码）
 	coverMu      sync.RWMutex
 	covers       map[string]*cachedCover
 	coverLoading map[string]bool
 	coverOrder   []string
+	coverSem     chan struct{}
 
 	// 评论头像独立有界 LRU 缓存（最多 80 张缩略图，最多 4 并发拉取，避免撑爆内存）
 	avatarMu      sync.RWMutex
@@ -383,6 +386,7 @@ func New(opts Options) (*App, error) {
 		downloading:        make(map[string]int),
 		covers:             make(map[string]*cachedCover),
 		coverLoading:       make(map[string]bool),
+		coverSem:           make(chan struct{}, 4),
 		avatars:            make(map[string]*ui.Bitmap),
 		avatarLoading:      make(map[string]bool),
 		avatarSem:          make(chan struct{}, 4),
@@ -411,6 +415,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 // HandleSuspend 在移动端切入后台或锁屏时暂停静音原视频画轨解码，
 // 同时保持后台音频（Android MediaSessionService / iOS AVAudioSession）持续播放，降低电量消耗。
 func (a *App) HandleSuspend() {
+	a.suspended.Store(true)
 	if a.player == nil {
 		return
 	}
@@ -423,6 +428,7 @@ func (a *App) HandleSuspend() {
 
 // HandleResume 在移动端回到前台时按需恢复此前打开的原视频画轨。
 func (a *App) HandleResume() {
+	a.suspended.Store(false)
 	if a.player == nil || a.bgVideoMode == player.VideoOff {
 		return
 	}
@@ -436,8 +442,12 @@ func (a *App) HandleResume() {
 }
 
 // HandleMemoryWarning 在移动端（尤其 iOS 后台保活期间）收到系统低内存警告时，
-// 立即释放非当前曲目的封面与评论头像位图缓存，避免被系统 Jetsam 终止。
+// 释放非必要封面与评论头像位图缓存：后台仅保留当前曲目封面以防被 Jetsam 终止，
+// 前台额外保留少量近期封面/头像避免下一帧全部可见卡片并发重拉反而推高内存。
 func (a *App) HandleMemoryWarning() {
+	const foregroundKeepRecent = 12
+	inBackground := a.suspended.Load()
+
 	keepCoverURL := ""
 	if a.player != nil {
 		if snap := a.player.Snapshot(); snap.Track != nil {
@@ -446,23 +456,56 @@ func (a *App) HandleMemoryWarning() {
 	}
 
 	a.coverMu.Lock()
-	if keepCoverURL != "" {
-		if kept, ok := a.covers[keepCoverURL]; ok {
-			a.covers = map[string]*cachedCover{keepCoverURL: kept}
-			a.coverOrder = []string{keepCoverURL}
-		} else {
-			a.covers = make(map[string]*cachedCover)
-			a.coverOrder = nil
+	nextCovers := make(map[string]*cachedCover)
+	var nextCoverOrder []string
+	addCover := func(u string) {
+		if u == "" {
+			return
 		}
-	} else {
-		a.covers = make(map[string]*cachedCover)
-		a.coverOrder = nil
+		if _, exists := nextCovers[u]; exists {
+			return
+		}
+		if item, ok := a.covers[u]; ok {
+			nextCovers[u] = item
+			nextCoverOrder = append(nextCoverOrder, u)
+		}
 	}
+	if !inBackground && len(a.coverOrder) > 0 {
+		start := len(a.coverOrder) - foregroundKeepRecent
+		if start < 0 {
+			start = 0
+		}
+		for _, u := range a.coverOrder[start:] {
+			addCover(u)
+		}
+	}
+	addCover(keepCoverURL)
+	a.covers = nextCovers
+	a.coverOrder = nextCoverOrder
 	a.coverMu.Unlock()
 
 	a.avatarMu.Lock()
-	a.avatars = make(map[string]*ui.Bitmap)
-	a.avatarOrder = nil
+	if inBackground || len(a.avatarOrder) == 0 {
+		a.avatars = make(map[string]*ui.Bitmap)
+		a.avatarOrder = nil
+	} else {
+		nextAvatars := make(map[string]*ui.Bitmap)
+		var nextAvatarOrder []string
+		start := len(a.avatarOrder) - foregroundKeepRecent
+		if start < 0 {
+			start = 0
+		}
+		for _, u := range a.avatarOrder[start:] {
+			if bmp, ok := a.avatars[u]; ok {
+				if _, exists := nextAvatars[u]; !exists {
+					nextAvatars[u] = bmp
+					nextAvatarOrder = append(nextAvatarOrder, u)
+				}
+			}
+		}
+		a.avatars = nextAvatars
+		a.avatarOrder = nextAvatarOrder
+	}
 	a.avatarMu.Unlock()
 }
 
@@ -1319,6 +1362,7 @@ func (a *App) ClearSearchResults() {
 	a.dataMu.Lock()
 	a.searchSeq++
 	a.searchKeyword = ""
+	a.searchOrder = bilibili.SearchOrderDefault
 	a.searchResults = nil
 	a.searchPage = 0
 	a.searchTotal = 0
@@ -1343,8 +1387,8 @@ func (a *App) SetSearchOrder(order bilibili.SearchOrder) {
 	if kw == "" {
 		kw = strings.TrimSpace(a.searchInput.Peek())
 	}
-	if kw != "" {
-		a.runSearchQuery(kw, order)
+	if kw != "" && !bilibili.HasResolvableVideoLink(kw) {
+		a.runSearchQuery(kw, order, false)
 		return
 	}
 	a.bumpData()
@@ -1397,16 +1441,30 @@ func (a *App) RunSearch(keyword string) {
 
 			if err == nil && bv != "" {
 				a.postUI(func() {
+					a.dataMu.RLock()
+					stale := a.searchSeq != seq
+					a.dataMu.RUnlock()
+					if stale {
+						return
+					}
 					a.OpenVideoDetail(bv)
 				})
 				return
 			}
-			// 若短链未指向有效视频，清理链接后用残留标题兜底搜索。
-			if fallback := bilibili.CleanShareFallbackKeyword(keyword); fallback != "" {
-				a.postUI(func() {
-					a.runSearchQuery(fallback, order)
-				})
-				return
+			// 仅当短链正常落到非视频页面时，清理链接并用残留标题兜底搜索；超时/取消/拦截错误直接透出。
+			if errors.Is(err, bilibili.ErrNoVideoID) {
+				if fallback := bilibili.CleanShareFallbackKeyword(keyword); fallback != "" {
+					a.postUI(func() {
+						a.dataMu.RLock()
+						stale := a.searchSeq != seq
+						a.dataMu.RUnlock()
+						if stale {
+							return
+						}
+						a.runSearchQuery(fallback, order, true)
+					})
+					return
+				}
 			}
 			a.dataMu.Lock()
 			if a.searchSeq == seq {
@@ -1418,16 +1476,18 @@ func (a *App) RunSearch(keyword string) {
 		return
 	}
 
-	a.runSearchQuery(keyword, order)
+	a.runSearchQuery(keyword, order, true)
 }
 
-func (a *App) runSearchQuery(keyword string, order bilibili.SearchOrder) {
+func (a *App) runSearchQuery(keyword string, order bilibili.SearchOrder, recordHistory bool) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
 		return
 	}
-	_ = a.store.RecordSearchHistory(keyword)
-	_ = a.store.RecordTasteSignal("", recommend.ExtractTokens(keyword, keyword), 1.5)
+	if recordHistory {
+		_ = a.store.RecordSearchHistory(keyword)
+		_ = a.store.RecordTasteSignal("", recommend.ExtractTokens(keyword, keyword), 1.5)
+	}
 
 	a.searchInput.Set(keyword)
 	a.page = PageSearch
@@ -2225,6 +2285,10 @@ func (a *App) ensureCover(rawURL string, artworkTrackKey string) {
 			delete(a.coverLoading, rawURL)
 			a.coverMu.Unlock()
 		}()
+		if a.coverSem != nil {
+			a.coverSem <- struct{}{}
+			defer func() { <-a.coverSem }()
+		}
 
 		fetchURL := rawURL
 		if strings.HasPrefix(fetchURL, "http://") {
